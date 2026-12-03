@@ -207,7 +207,7 @@ function isNewerVersion(latest, current) {
 async function checkForUpdates() {
   const current = app.getVersion()
   try {
-    const response = await fetch(
+    const response = await net.fetch(
       `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`,
       {
         headers: {
