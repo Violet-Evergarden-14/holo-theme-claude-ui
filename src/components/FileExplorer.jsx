@@ -7,6 +7,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Pencil,
 } from 'lucide-react'
 import { basename } from '../lib/tools.js'
 
@@ -84,9 +85,14 @@ export default function FileExplorer({
   const [error, setError] = useState('')
   const [menu, setMenu] = useState(null)
   const [notice, setNotice] = useState('')
+  const [renameTarget, setRenameTarget] = useState(null)
+  const [renameValue, setRenameValue] = useState('')
+  const [renameError, setRenameError] = useState('')
+  const [renaming, setRenaming] = useState(false)
   const noticeTimer = useRef(0)
   const expandedRef = useRef(expanded)
   const refreshSeq = useRef(0)
+  const renameInputRef = useRef(null)
 
   const loadDir = useCallback(
     async (rel) => {
@@ -233,7 +239,7 @@ export default function FileExplorer({
     event.preventDefault()
     event.stopPropagation()
     const width = 176
-    const height = 126
+    const height = 158
     setMenu({
       entry,
       x: Math.min(event.clientX, window.innerWidth - width - 8),
@@ -254,6 +260,57 @@ export default function FileExplorer({
       showNotice(`已复制${label}`)
     } catch {
       showNotice('复制失败')
+    }
+  }
+
+  const beginRename = (entry) => {
+    setMenu(null)
+    setRenameTarget(entry)
+    setRenameValue(entry.name)
+    setRenameError('')
+    window.setTimeout(() => {
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
+    }, 0)
+  }
+
+  const confirmRename = async () => {
+    if (!renameTarget || renaming) return
+    const name = renameValue.trim()
+    if (!name || name === renameTarget.name) {
+      setRenameTarget(null)
+      return
+    }
+    setRenaming(true)
+    setRenameError('')
+    try {
+      const result = await window.holo.renameWorkspace({
+        cwd,
+        rel: renameTarget.rel,
+        name,
+      })
+      if (!result || !result.ok) {
+        setRenameError((result && result.error) || '重命名失败')
+        return
+      }
+      const oldRel = renameTarget.rel
+      const newRel = result.rel
+      setExpanded((prev) => {
+        const next = new Set()
+        for (const rel of prev) {
+          if (rel === oldRel || rel.startsWith(`${oldRel}/`)) {
+            next.add(`${newRel}${rel.slice(oldRel.length)}`)
+          } else {
+            next.add(rel)
+          }
+        }
+        return next
+      })
+      setRenameTarget(null)
+      showNotice('已重命名')
+      window.setTimeout(refreshTree, 30)
+    } finally {
+      setRenaming(false)
     }
   }
 
@@ -360,6 +417,68 @@ export default function FileExplorer({
 
       {notice ? <div className="tree-notice">{notice}</div> : null}
 
+      {renameTarget
+        ? createPortal(
+            <div
+              className="overlay"
+              role="dialog"
+              aria-modal="true"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) {
+                  setRenameTarget(null)
+                }
+              }}
+            >
+              <div className="dialog-card rename-card">
+                <div className="rename-title">
+                  <Pencil size={15} />
+                  重命名{renameTarget.dir ? '文件夹' : '文件'}
+                </div>
+                <input
+                  ref={renameInputRef}
+                  className="rename-input"
+                  value={renameValue}
+                  onChange={(event) => {
+                    setRenameValue(event.target.value)
+                    setRenameError('')
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      confirmRename()
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setRenameTarget(null)
+                    }
+                  }}
+                  spellCheck={false}
+                />
+                {renameError ? (
+                  <div className="rename-error">{renameError}</div>
+                ) : null}
+                <div className="dialog-actions">
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => setRenameTarget(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!renameValue.trim() || renaming}
+                    onClick={confirmRename}
+                  >
+                    {renaming ? '重命名中…' : '重命名'}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+
       {menu
         ? createPortal(
             <div
@@ -378,6 +497,13 @@ export default function FileExplorer({
                 <div className="tree-menu-title" title={menu.entry.rel}>
                   {menu.entry.name}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => beginRename(menu.entry)}
+                >
+                  <Pencil size={12} />
+                  重命名
+                </button>
                 <button
                   type="button"
                   onClick={() =>

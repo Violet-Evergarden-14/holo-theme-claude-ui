@@ -701,6 +701,57 @@ html body[data-ds-dark-theme] .sidebarCol.sidebar::after {
   animation: rise-in 0.14s ease;
 }
 
+.dialog-card.rename-card {
+  width: min(420px, 100%);
+}
+
+.rename-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.rename-title > svg {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-link);
+}
+
+.rename-input {
+  display: block;
+  width: 100%;
+  height: 34px;
+  margin-top: 2px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.rename-input:focus {
+  border-color: color-mix(in srgb, var(--dsw-alias-link) 55%, transparent);
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--dsw-alias-link) 12%, transparent);
+}
+
+.rename-error {
+  margin-top: 7px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.rename-card .dialog-actions {
+  margin-top: 14px;
+}
+
 .file-explorer-tabs {
   flex: 0 0 30px;
   height: 30px;

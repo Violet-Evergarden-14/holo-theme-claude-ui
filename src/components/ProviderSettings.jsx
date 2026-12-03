@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
-  Check,
   LoaderCircle,
   Pencil,
   Plus,
@@ -22,8 +22,7 @@ export default function ProviderSettings({
   const [probe, setProbe] = useState({ status: 'idle', message: '' })
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const [confirmId, setConfirmId] = useState('')
-  const confirmTimer = useRef(0)
+  const [deleteTarget, setDeleteTarget] = useState(null)
   const formRef = useRef(null)
 
   const connections = provider?.connections || []
@@ -37,11 +36,6 @@ export default function ProviderSettings({
     }
   const customConnections = connections.filter((item) => item.id !== 'claude')
   const activeId = provider?.activeConnectionId || 'none'
-
-  useEffect(
-    () => () => window.clearTimeout(confirmTimer.current),
-    [],
-  )
 
   const showMessage = (text) => {
     setMessage(text)
@@ -186,20 +180,6 @@ export default function ProviderSettings({
     else showMessage((result && result.error) || '切换失败')
   }
 
-  const requestDelete = (id) => {
-    if (confirmId === id) {
-      setConfirmId('')
-      window.clearTimeout(confirmTimer.current)
-      onDeleteConnection?.(id).then((result) => {
-        if (result && result.ok) showMessage('已删除连接')
-      })
-      return
-    }
-    setConfirmId(id)
-    window.clearTimeout(confirmTimer.current)
-    confirmTimer.current = window.setTimeout(() => setConfirmId(''), 3000)
-  }
-
   return (
     <section className="settings-section provider-settings">
       <div className="settings-heading">模型接入</div>
@@ -281,17 +261,11 @@ export default function ProviderSettings({
                 </button>
                 <button
                   type="button"
-                  className={`icon-btn${confirmId === connection.id ? ' is-danger' : ''}`}
-                  title={
-                    confirmId === connection.id ? '再次点击确认删除' : '删除连接'
-                  }
-                  onClick={() => requestDelete(connection.id)}
+                  className="icon-btn"
+                  title="删除连接"
+                  onClick={() => setDeleteTarget(connection)}
                 >
-                  {confirmId === connection.id ? (
-                    <Check size={13} />
-                  ) : (
-                    <Trash2 size={13} />
-                  )}
+                  <Trash2 size={13} />
                 </button>
               </div>
             </div>
@@ -418,6 +392,64 @@ export default function ProviderSettings({
       ) : null}
 
       {message ? <div className="provider-message is-info">{message}</div> : null}
+
+      {deleteTarget
+        ? createPortal(
+            <div
+              className="overlay"
+              role="dialog"
+              aria-modal="true"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) setDeleteTarget(null)
+              }}
+            >
+              <div className="dialog-card confirm-card is-danger">
+                <div className="confirm-mark">
+                  <Trash2 size={18} />
+                </div>
+                <div className="confirm-title">删除连接</div>
+                <p className="dialog-copy">
+                  「{deleteTarget.name}」和它保存的模型列表会从本机移除。
+                  不会删除远端服务里的模型。
+                </p>
+                <div className="dialog-actions">
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    autoFocus
+                    onClick={() => setDeleteTarget(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    onClick={async () => {
+                      const target = deleteTarget
+                      setDeleteTarget(null)
+                      setBusy(true)
+                      try {
+                        const result = await onDeleteConnection?.(target.id)
+                        if (result && result.ok) {
+                          showMessage('已删除连接，模型列表已更新')
+                        } else {
+                          showMessage(
+                            (result && result.error) || '删除失败',
+                          )
+                        }
+                      } finally {
+                        setBusy(false)
+                      }
+                    }}
+                  >
+                    删除连接
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </section>
   )
 }

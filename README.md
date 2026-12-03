@@ -11,7 +11,7 @@
 
 <p align="center">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-c8a04a">
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.18-c8a04a">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.19-c8a04a">
   <img alt="platform" src="https://img.shields.io/badge/Windows-x64-c8a04a">
   <img alt="electron" src="https://img.shields.io/badge/Electron-45-c8a04a">
   <img alt="engine" src="https://img.shields.io/badge/engine-Claude%20Code%20Agent%20SDK-c8a04a">
@@ -21,6 +21,23 @@
 >
 > 这不是另一个 agent。模型、工具、skills、hooks、子 agent、权限、上下文压缩全部来自
 > **Claude Code**；这个项目只重做桌面界面、模型接入和工作流展示。
+
+### 设计灵感与致谢
+
+这个项目的视觉方向来自下面几位作者和项目，在此明确致谢：
+
+- B 站作者空间：[440970219](https://space.bilibili.com/440970219)
+- B 站作者空间：[2101057](https://space.bilibili.com/2101057)
+- GitHub 项目：[1015677515/dsh-theme-holo](https://github.com/1015677515/dsh-theme-holo)
+
+借鉴的部分主要包括：
+
+- 赫萝主题的暖纸/麦金配色与视觉气质；
+- 开场动画、偷看挂件、侧栏麦田、会话头像、羊皮纸便笺等装饰思路；
+- 「赫萝的黄昏酒馆」独立场景的组织方式；
+- README 的封面、目录和截图展示结构。
+
+Claude Code 引擎与 Agent SDK 归 Anthropic 所有；本项目只做桌面壳和界面整合，不修改引擎。
 
 ---
 
@@ -119,7 +136,7 @@ Holo Claude 桌面壳
 下载 [Releases](https://github.com/Violet-Evergarden-14/holo-theme-claude-ui/releases) 里的最新安装包：
 
 ```text
-Holo-Claude-0.3.18-Setup.exe
+Holo-Claude-0.3.19-Setup.exe
 ```
 
 也提供免安装目录（解压后运行 `Holo Claude.exe`）。目前只构建 **Windows x64**。
@@ -294,20 +311,9 @@ build/           图标与打包资源
 
 ---
 
-## 设计灵感与致谢
+## 素材与版权
 
-这个项目的视觉方向来自下面几位作者和项目，在此明确致谢：
-
-- B 站作者空间：[440970219](https://space.bilibili.com/440970219)
-- B 站作者空间：[2101057](https://space.bilibili.com/2101057)
-- GitHub 项目：[1015677515/dsh-theme-holo](https://github.com/1015677515/dsh-theme-holo)
-
-借鉴的部分主要包括：
-
-- 赫萝主题的暖纸/麦金配色与视觉气质；
-- 开场动画、偷看挂件、侧栏麦田、会话头像、羊皮纸便笺等装饰思路；
-- 「赫萝的黄昏酒馆」独立场景的组织方式；
-- README 的封面、目录和截图展示结构。
+设计灵感与致谢见文首[作者栏](#设计灵感与致谢)。
 
 「赫萝的黄昏酒馆」页面代码与素材来自 `1015677515/dsh-theme-holo` 及其关联的
 [holo-tavern-assets](https://github.com/1015677515/holo-tavern-assets)：

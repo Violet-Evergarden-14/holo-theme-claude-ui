@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('holo', {
   listWorkspace: (payload) => ipcRenderer.invoke('workspace:list', payload),
   readWorkspace: (payload) => ipcRenderer.invoke('workspace:read', payload),
   writeWorkspace: (payload) => ipcRenderer.invoke('workspace:write', payload),
+  renameWorkspace: (payload) =>
+    ipcRenderer.invoke('workspace:rename', payload),
   saveOffice: (payload) => ipcRenderer.invoke('office:save', payload),
   openWorkspace: (payload) => ipcRenderer.invoke('workspace:open', payload),
   pickWorkspaceFile: (payload) => ipcRenderer.invoke('workspace:pick', payload),

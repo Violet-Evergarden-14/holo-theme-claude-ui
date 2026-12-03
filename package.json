@@ -1,7 +1,7 @@
 {
   "name": "holo-claude-desktop",
   "private": true,
-  "version": "0.3.18",
+  "version": "0.3.19",
   "description": "A Holo-themed desktop client for Claude Code",
   "author": "Violet-Evergarden-14",
   "license": "MIT",

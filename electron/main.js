@@ -204,6 +204,49 @@ function isNewerVersion(latest, current) {
   return false
 }
 
+async function checkLatestFromReleasePage(current) {
+  // GitHub's REST API allows only 60 unauthenticated requests per hour per
+  // IP. Shared proxies can exhaust that quickly; the release page redirect
+  // carries the tag and is not subject to the API quota.
+  try {
+    const response = await net.fetch(
+      `https://github.com/${UPDATE_REPO}/releases/latest`,
+      {
+        headers: { 'User-Agent': 'holo-claude-desktop' },
+        signal: AbortSignal.timeout(12000),
+      },
+    )
+    if (!response.ok) return null
+    let finalUrl = response.url || ''
+    let tagMatch = /\/releases\/tag\/([^/?#]+)/.exec(finalUrl)
+    if (!tagMatch) {
+      const html = await response.text()
+      const htmlMatch = /\/releases\/tag\/([^"'?#]+)/.exec(html)
+      if (htmlMatch) {
+        finalUrl = `https://github.com/${UPDATE_REPO}/releases/tag/${htmlMatch[1]}`
+        tagMatch = htmlMatch
+      }
+    }
+    if (!tagMatch) return null
+    const latest = decodeURIComponent(tagMatch[1]).replace(/^v/i, '')
+    if (!latest) return null
+    return {
+      ok: true,
+      current,
+      latest,
+      hasUpdate: isNewerVersion(latest, current),
+      name: `v${latest}`,
+      notes: '',
+      url: finalUrl,
+      downloadUrl: finalUrl,
+      publishedAt: '',
+      fallback: 'release-page',
+    }
+  } catch {
+    return null
+  }
+}
+
 async function checkForUpdates() {
   const current = app.getVersion()
   try {
@@ -218,6 +261,15 @@ async function checkForUpdates() {
       },
     )
     if (!response.ok) {
+      if (response.status === 403 || response.status === 429) {
+        const fallback = await checkLatestFromReleasePage(current)
+        if (fallback) return fallback
+        return {
+          ok: false,
+          current,
+          error: 'GitHub API 限流（403），请稍后再试',
+        }
+      }
       return {
         ok: false,
         current,
@@ -1344,6 +1396,35 @@ function registerIpc() {
   ipcMain.handle('workspace:open', async (_event, payload) => {
     try {
       return await workspaceOpen(payload)
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) }
+    }
+  })
+
+  ipcMain.handle('workspace:rename', async (_event, payload) => {
+    try {
+      const { root, target } = workspaceTarget(payload)
+      if (target === root) throw new Error('不能重命名工作区根目录')
+      const name = String(payload.name || '').trim()
+      if (!name) throw new Error('名称不能为空')
+      if (name === '.' || name === '..' || /[\\/:*?"<>|]/.test(name)) {
+        throw new Error('名称包含非法字符')
+      }
+      const destination = path.join(path.dirname(target), name)
+      const relative = path.relative(root, destination)
+      if (relative.startsWith('..') || path.isAbsolute(relative)) {
+        throw new Error('目标不在工作区内')
+      }
+      const samePath =
+        destination.toLowerCase() === target.toLowerCase()
+      if (!samePath && fs.existsSync(destination)) {
+        throw new Error('同名文件或文件夹已存在')
+      }
+      fs.renameSync(target, destination)
+      return {
+        ok: true,
+        rel: path.relative(root, destination).split(path.sep).join('/'),
+      }
     } catch (error) {
       return { ok: false, error: String((error && error.message) || error) }
     }

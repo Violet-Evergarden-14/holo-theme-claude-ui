@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+release-test/
 .tmp-userdata/
 .tmp-shots/
 *.log
