@@ -184,7 +184,7 @@ async function minimizeWindow() {
   }
 }
 
-const UPDATE_REPO = 'Violet-Evergarden-14/claude_ui_holo'
+const UPDATE_REPO = 'Violet-Evergarden-14/holo_theme_claude_ui'
 
 function versionParts(value) {
   return String(value || '')

@@ -45,10 +45,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Violet-Evergarden-14/claude_ui_holo.git"
+    "url": "https://github.com/Violet-Evergarden-14/holo_theme_claude_ui.git"
   },
-  "homepage": "https://github.com/Violet-Evergarden-14/claude_ui_holo",
+  "homepage": "https://github.com/Violet-Evergarden-14/holo_theme_claude_ui",
   "bugs": {
-    "url": "https://github.com/Violet-Evergarden-14/claude_ui_holo/issues"
+    "url": "https://github.com/Violet-Evergarden-14/holo_theme_claude_ui/issues"
   }
 }
