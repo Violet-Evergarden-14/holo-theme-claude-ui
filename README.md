@@ -116,7 +116,7 @@ Holo Claude 桌面壳
 
 ### 直接使用
 
-下载 [Releases](https://github.com/Violet-Evergarden-14/holo_theme_claude_ui/releases) 里的最新安装包：
+下载 [Releases](https://github.com/Violet-Evergarden-14/holo-theme-claude-ui/releases) 里的最新安装包：
 
 ```text
 Holo-Claude-0.3.18-Setup.exe
@@ -127,8 +127,8 @@ Holo-Claude-0.3.18-Setup.exe
 ### 从源码构建
 
 ```bash
-git clone https://github.com/Violet-Evergarden-14/holo_theme_claude_ui.git
-cd holo_theme_claude_ui
+git clone https://github.com/Violet-Evergarden-14/holo-theme-claude-ui.git
+cd holo-theme-claude-ui
 npm install
 npm run build
 npm run dist          # 生成 NSIS 安装包
