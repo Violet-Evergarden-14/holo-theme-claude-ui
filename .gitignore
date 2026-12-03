@@ -1,0 +1,14 @@
+node_modules/
+dist/
+release/
+.tmp-userdata/
+.tmp-shots/
+*.log
+/shot.png
+/shot-light.png
+/boot-shot.png
+/live-shot.png
+/shot-*.png
+
+# local screenshots / smoke artifacts
+/*.png

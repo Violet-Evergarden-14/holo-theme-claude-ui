@@ -1,0 +1,36 @@
+appId: com.holo.claude
+productName: Holo Claude
+copyright: "Theme code MIT · character artwork for personal use only"
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - tavern/**/*
+  - package.json
+  - "!**/*.map"
+
+asar: true
+asarUnpack:
+  - node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/**/*
+extraResources:
+  - from: build/icon.png
+    to: icon.png
+
+win:
+  target:
+    - nsis
+  icon: build/icon.ico
+  artifactName: Holo-Claude-${version}-Setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Holo Claude
+  deleteAppDataOnUninstall: false
