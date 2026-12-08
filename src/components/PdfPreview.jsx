@@ -38,7 +38,13 @@ export default function PdfPreview({ data }) {
     let task
     ;(async () => {
       try {
-        task = pdfjsLib.getDocument({ data: decodeBase64(data) })
+        const assets = new URL('pdfjs/', document.baseURI)
+        task = pdfjsLib.getDocument({
+          data: decodeBase64(data),
+          cMapUrl: new URL('cmaps/', assets).href,
+          cMapPacked: true,
+          standardFontDataUrl: new URL('standard_fonts/', assets).href,
+        })
         const doc = await task.promise
         if (cancelled) {
           doc.destroy()

@@ -32,6 +32,14 @@ function resolveClaudeBinary() {
 
 const CLAUDE_BINARY = resolveClaudeBinary()
 
+/** How long to wait for the model itself before reporting a stalled turn.
+ * Tool execution is excluded: the timer is only armed while waiting for a
+ * model response, not while a shell command or editor is running. */
+const MODEL_TIMEOUT_MS = 60_000
+
+/** Compact the engine conversation well before the model's 1M hard limit. */
+const AUTO_COMPACT_WINDOW = 900_000
+
 const HOST_NOTE =
   'Host note: this desktop client runs on Windows, where Claude Code names its ' +
   'command tool PowerShell. Treat PowerShell as the Bash equivalent. Do not ' +
@@ -59,12 +67,60 @@ export class AgentRunner {
     this.sessionId = null
     this.pending = new Map()
     this.sessionAllowed = new Set()
+    this.watchdog = null
+    this.watchdogSeq = 0
+    this.timedOut = false
+    this.sawContent = false
   }
 
   reset() {
     this.interrupt()
     this.sessionId = null
     this.sessionAllowed.clear()
+  }
+
+  clearWatchdog() {
+    if (this.watchdog) {
+      clearTimeout(this.watchdog)
+      this.watchdog = null
+    }
+  }
+
+  /**
+   * Arm a model-response timeout. It is cleared as soon as the model starts
+   * producing a block, and re-armed after a tool result, when the engine is
+   * waiting on the model again. A silent invalid model or unreachable
+   * endpoint would otherwise leave the renderer spinning forever.
+   */
+  armWatchdog(q) {
+    this.clearWatchdog()
+    const seq = ++this.watchdogSeq
+    const input = this.input
+    this.watchdog = setTimeout(() => {
+      if (this.current !== q || this.watchdogSeq !== seq) return
+      this.watchdog = null
+      this.timedOut = true
+      this.emit({
+        kind: 'error',
+        message:
+          '模型超过 60 秒没有返回内容。请检查模型名称、API 地址、Key 和网络，' +
+          '然后在设置里重新选择模型。',
+      })
+      try {
+        if (q && typeof q.interrupt === 'function') q.interrupt()
+      } catch {
+        /* ignore */
+      }
+      try {
+        input?.close()
+      } catch {
+        /* ignore */
+      }
+      this.running = false
+      this.pendingTurns = 0
+      this.denyPending('模型没有响应，本轮已结束')
+      this.emit({ kind: 'status', running: false })
+    }, MODEL_TIMEOUT_MS)
   }
 
   async send({
@@ -78,6 +134,7 @@ export class AgentRunner {
     env: providedEnv,
     settingSources,
     steer = false,
+    command = false,
     images = [],
   }) {
     const hasImages = Array.isArray(images) && images.length > 0
@@ -97,6 +154,11 @@ export class AgentRunner {
 
     this.running = true
     this.interrupted = false
+    this.timedOut = false
+    this.sawContent = false
+    this.compactCommand = Boolean(command)
+    this.sawCompactBoundary = false
+    this.clearWatchdog()
     this.pendingTurns = 1
     this.runId += 1
     this.emit({ kind: 'status', running: true })
@@ -127,7 +189,13 @@ export class AgentRunner {
     if (model) options.model = model
     if (permissionMode) options.permissionMode = permissionMode
     if (effort) options.effort = effort
-    if (ultracode) options.settings = { ultracode: true }
+    options.settings = {
+      // The engine does not know every third-party model's context window.
+      // Keep compaction inside the 1M window used by this app.
+      autoCompactEnabled: true,
+      autoCompactWindow: AUTO_COMPACT_WINDOW,
+      ...(ultracode ? { ultracode: true } : {}),
+    }
     if (CLAUDE_BINARY) options.pathToClaudeCodeExecutable = CLAUDE_BINARY
 
     // Streaming input keeps the query open across several user messages, so a
@@ -150,6 +218,7 @@ export class AgentRunner {
     }
     this.current = q
     this.consume(q)
+    this.armWatchdog(q)
   }
 
   /** Queue a user message for the running query at the next step. */
@@ -169,6 +238,8 @@ export class AgentRunner {
       }
     } catch (error) {
       if (this.current !== q) return
+      // The watchdog already reported a clearer error for this case.
+      if (this.timedOut) return
       if (this.interrupted) {
         this.emit({ kind: 'notice', text: '已停止生成。' })
       } else {
@@ -179,6 +250,7 @@ export class AgentRunner {
       }
     } finally {
       if (this.current !== q) return
+      this.clearWatchdog()
       this.current = null
       this.input = null
       this.running = false
@@ -190,6 +262,7 @@ export class AgentRunner {
 
   handle(message) {
     if (!message || typeof message !== 'object') return
+    if (this.timedOut) return
     if (
       message.type === 'system' &&
       (message.subtype === 'task_started' ||
@@ -216,8 +289,25 @@ export class AgentRunner {
             sessionId: message.session_id,
             model: message.model,
           })
+        } else if (message.subtype === 'status') {
+          if (message.status === 'compacting') {
+            // Compaction is a model call too; a 60s no-output watchdog would
+            // abort a legitimate 1M-token summary.
+            this.clearWatchdog()
+            this.emit({ kind: 'compacting', active: true })
+          } else if (message.compact_result) {
+            this.emit({
+              kind: 'compacting',
+              active: false,
+              result: message.compact_result,
+              error: message.compact_error || '',
+            })
+          }
         } else if (message.subtype === 'compact_boundary') {
+          this.sawCompactBoundary = true
+          this.clearWatchdog()
           this.emit({ kind: 'compact' })
+          this.emit({ kind: 'compacting', active: false, result: 'success' })
         } else if (
           message.subtype === 'task_started' ||
           message.subtype === 'task_progress' ||
@@ -255,21 +345,49 @@ export class AgentRunner {
         return
 
       case 'stream_event':
+        if (message.event?.type === 'message_start') {
+          this.sawContent = false
+          this.clearWatchdog()
+        } else if (message.event?.type === 'content_block_start') {
+          this.sawContent = true
+          this.clearWatchdog()
+        }
         this.handleStream(message.event)
         return
 
-      case 'assistant':
+      case 'assistant': {
+        const content = message.message && message.message.content
+        if (Array.isArray(content) && content.length > 0) {
+          this.sawContent = true
+        }
+        this.clearWatchdog()
         this.handleAssistant(message)
         return
+      }
 
-      case 'user':
+      case 'user': {
+        const content = message.message && message.message.content
+        const hasToolResult =
+          Array.isArray(content) &&
+          content.some((block) => block.type === 'tool_result')
         this.handleUser(message)
+        // The engine is about to ask the model for the next step. If that
+        // request never answers, surface it instead of spinning forever.
+        if (hasToolResult) this.armWatchdog(this.current)
         return
+      }
 
       case 'result': {
+        this.clearWatchdog()
         if (message.session_id) this.sessionId = message.session_id
         this.pendingTurns = Math.max(0, this.pendingTurns - 1)
         const stillRunning = this.pendingTurns > 0 && !this.interrupted
+        const emptyResponse =
+          !stillRunning &&
+          !this.interrupted &&
+          !message.is_error &&
+          !this.sawContent &&
+          !this.compactCommand
         this.running = stillRunning
         this.emit({
           kind: 'result',
@@ -278,15 +396,39 @@ export class AgentRunner {
           result: message.result,
           costUsd: message.total_cost_usd,
           durationMs: message.duration_ms,
-          usage: message.usage,
+          // `usage` is per-turn and main-agent-only. `modelUsage` is the
+          // running total for the whole query (subagents and compaction
+          // included), which is what the status bar should show.
+          usage: usageFromModelUsage(message.modelUsage) || message.usage,
           // An interrupted turn reports as an error result from the engine;
           // don't turn that into a red card in the transcript.
           isError: Boolean(message.is_error) && !this.interrupted,
         })
+        if (emptyResponse) {
+          this.emit({
+            kind: 'error',
+            message:
+              '模型没有返回任何内容。请检查当前模型是否可用，或在设置里换一个模型重试。',
+          })
+        }
+        if (
+          this.compactCommand &&
+          !this.sawCompactBoundary &&
+          !message.is_error &&
+          !this.interrupted
+        ) {
+          this.emit({
+            kind: 'error',
+            message:
+              '当前引擎没有执行上下文压缩。请稍后重试，或检查模型是否支持总结调用。',
+          })
+        }
+        this.emit({ kind: 'compacting', active: false })
         // A queued steering message means another turn is coming; keep the
         // composer in "running" mode across the intermediate result.
         if (stillRunning) {
           this.emit({ kind: 'status', running: true })
+          this.armWatchdog(this.current)
         } else {
           this.emit({ kind: 'status', running: false })
           if (this.input) this.input.close()
@@ -506,6 +648,7 @@ export class AgentRunner {
     this.interrupted = true
     this.pendingTurns = 0
     this.running = false
+    this.clearWatchdog()
     try {
       if (this.current && typeof this.current.interrupt === 'function') {
         this.current.interrupt()
@@ -522,6 +665,30 @@ export class AgentRunner {
     this.emit({ kind: 'status', running: false })
   }
 
+}
+
+function usageFromModelUsage(modelUsage) {
+  if (!modelUsage || typeof modelUsage !== 'object') return null
+  const entries = Object.values(modelUsage)
+  if (!entries.length) return null
+  const total = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    output_tokens_details: { thinking_tokens: 0 },
+  }
+  for (const item of entries) {
+    if (!item || typeof item !== 'object') continue
+    total.input_tokens += Number(item.inputTokens) || 0
+    total.output_tokens += Number(item.outputTokens) || 0
+    total.cache_creation_input_tokens +=
+      Number(item.cacheCreationInputTokens) || 0
+    total.cache_read_input_tokens += Number(item.cacheReadInputTokens) || 0
+    total.output_tokens_details.thinking_tokens +=
+      Number(item.thinkingTokens) || 0
+  }
+  return total
 }
 
 function normalizeContent(content) {

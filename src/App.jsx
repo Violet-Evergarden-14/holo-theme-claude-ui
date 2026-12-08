@@ -412,6 +412,7 @@ export default function App() {
           : 'light',
   )
   const [toast, setToast] = useState('')
+  const [compacting, setCompacting] = useState(false)
   const [pendingDelete, setPendingDelete] = useState(null)
   const [updateInfo, setUpdateInfo] = useState(null)
   const [updateChecking, setUpdateChecking] = useState(false)
@@ -427,6 +428,7 @@ export default function App() {
   const sendRef = useRef(null)
   const runRef = useRef(-1)
   const minRunRef = useRef(0)
+  const openingFileRef = useRef('')
 
   useEffect(() => {
     sessionRef.current = session
@@ -435,10 +437,10 @@ export default function App() {
     configRef.current = config
   }, [config])
 
-  const showToast = useCallback((message) => {
+  const showToast = useCallback((message, duration = 2400) => {
     setToast(message)
     window.clearTimeout(toastTimer.current)
-    toastTimer.current = window.setTimeout(() => setToast(''), 2400)
+    toastTimer.current = window.setTimeout(() => setToast(''), duration)
   }, [])
 
   const addAttachments = (items) => {
@@ -607,6 +609,16 @@ export default function App() {
         if (runRef.current === -1) runRef.current = event.runId
         else if (event.runId !== runRef.current) return
       }
+      if (event.kind === 'compacting') {
+        setCompacting(Boolean(event.active))
+        if (event.error) showToast(event.error)
+        return
+      }
+      if (event.kind === 'compact') {
+        setCompacting(false)
+        setSession((prev) => applyEvent(prev, event, auxRef.current))
+        return
+      }
       if (event.kind === 'subagent') {
         setWorkflowAgents((prev) => mergeSubagent(prev, event))
         return
@@ -681,20 +693,58 @@ export default function App() {
     const current = sessionRef.current
     const cwd = current.cwd || configRef.current?.lastCwd
     if (!cwd) return
-    const result = await window.holo.readWorkspace({ cwd, rel })
-    setToolFile(
-      result && result.ok !== false
-        ? result
-        : {
-            error: (result && result.error) || '读取文件失败',
-            rel,
-          },
-    )
-    setToolTab('file')
-    if (!configRef.current || configRef.current.workspaceOpen === false) {
-      changeConfig({ workspaceOpen: true })
+    const isPptx = /\.pptx$/i.test(rel)
+    if (isPptx) {
+      if (openingFileRef.current === rel) {
+        showToast('这个 PPT 正在渲染，请稍候…')
+        return
+      }
+      if (openingFileRef.current) {
+        showToast('另一个 PPT 正在渲染，请稍候…')
+        return
+      }
+      openingFileRef.current = rel
+      showToast('正在用 PowerPoint 渲染幻灯片…', 20000)
+      // Show the workspace and a themed loading tab immediately; PowerPoint
+      // conversion can take several seconds on large decks.
+      setToolFile({
+        rel,
+        name: String(rel).split(/[\\/]/).pop() || rel,
+        loading: true,
+      })
+      setToolTab('file')
+      if (!configRef.current || configRef.current.workspaceOpen === false) {
+        changeConfig({ workspaceOpen: true })
+      }
     }
-  }, [])
+    try {
+      const result = await window.holo.readWorkspace({ cwd, rel })
+      setToolFile(
+        result && result.ok !== false
+          ? result
+          : {
+              error: (result && result.error) || '读取文件失败',
+              rel,
+            },
+      )
+      setToolTab('file')
+      if (isPptx && result && result.ok !== false) {
+        showToast('PPT 已渲染')
+      }
+      if (!configRef.current || configRef.current.workspaceOpen === false) {
+        changeConfig({ workspaceOpen: true })
+      }
+    } catch (error) {
+      setToolFile({
+        error: String((error && error.message) || error),
+        rel,
+      })
+      setToolTab('file')
+      showToast('打开文件失败')
+    } finally {
+      if (isPptx) openingFileRef.current = ''
+    }
+  }, [showToast])
 
   const pickFile = useCallback(async () => {
     const current = sessionRef.current
@@ -1065,6 +1115,15 @@ export default function App() {
       showToast('先在设置里选择模型来源')
       return
     }
+    if (
+      provider.source === 'custom' &&
+      !String(provider.selectedModel || '').trim() &&
+      !(provider.models || []).length
+    ) {
+      setSettingsOpen(true)
+      showToast('当前来源还没有模型，请先选择模型')
+      return
+    }
     const cwd = overrideCwd || current.cwd || configRef.current?.lastCwd
     if (!cwd) {
       pickFolder()
@@ -1124,10 +1183,12 @@ export default function App() {
           }
         })
         .catch((error) => {
+          const message = String(error?.message || error)
+          showToast(message)
           setSession((prev) =>
             applyEvent(
               prev,
-              { kind: 'error', message: String(error?.message || error) },
+              { kind: 'error', message },
               auxRef.current,
             ),
           )
@@ -1175,10 +1236,12 @@ export default function App() {
         }
       })
       .catch((error) => {
+        const message = String(error?.message || error)
+        showToast(message)
         setSession((prev) =>
           applyEvent(
             prev,
-            { kind: 'error', message: String(error?.message || error) },
+            { kind: 'error', message },
             auxRef.current,
           ),
         )
@@ -1206,8 +1269,35 @@ export default function App() {
     }
   }, [debug])
 
+  const compactContext = async () => {
+    const current = sessionRef.current
+    if (!current || current.running || compacting) return
+    if (!current.sdkSessionId) {
+      showToast('当前会话还没有可释放的上下文')
+      return
+    }
+    setCompacting(true)
+    // Compaction is a new engine run; open a fresh run window so its events
+    // are not filtered as late events from the previous turn.
+    beginRunWindow()
+    try {
+      const result = await window.holo.compactContext({
+        cwd: current.cwd,
+        sdkSessionId: current.sdkSessionId,
+      })
+      if (!result || !result.ok) {
+        setCompacting(false)
+        showToast((result && result.error) || '释放上下文失败')
+      }
+    } catch (error) {
+      setCompacting(false)
+      showToast(String((error && error.message) || error))
+    }
+  }
+
   const stop = () => {
     window.holo.interrupt().catch(() => {})
+    setCompacting(false)
     // The engine may already be idle while an interrupted stream is still
     // marked streaming; clear it locally so the stop affordance always works.
     setSession((prev) => ({
@@ -1325,6 +1415,8 @@ export default function App() {
             onOpenTavern={openTavern}
             onDropFiles={handleDroppedFiles}
             onStop={stop}
+            compacting={compacting}
+            onCompact={compactContext}
             onQuick={(text) => {
               setDraft(text)
               requestAnimationFrame(() => {

@@ -8,9 +8,12 @@ import {
 } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
+import rehypeKatex from 'rehype-katex'
 import {
   ArrowUpRight,
   ChevronRight,
+  Eraser,
   Sparkles,
   Square,
   Workflow,
@@ -22,11 +25,49 @@ import tavern from '../assets/holo/tavern.webp'
 import userAvatar from '../assets/holo/avatar.jpg'
 import assistantAvatar from '../assets/holo/holo-q.png'
 
+function CodeBlock({ node, children, ...props }) {
+  const preRef = useRef(null)
+  const topRef = useRef(0)
+  // Streaming re-renders the markdown tree on every chunk. Keep a reader's
+  // position inside a code block instead of snapping back to the top.
+  useLayoutEffect(() => {
+    const pre = preRef.current
+    if (pre && Math.abs(pre.scrollTop - topRef.current) > 0.5) {
+      pre.scrollTop = topRef.current
+    }
+  })
+  return (
+    <div className="md-code-block">
+      <CopyButton
+        className="md-code-copy"
+        title="复制代码"
+        size={12}
+        text={() => textFromChildren(children)}
+      />
+      <pre
+        {...props}
+        ref={preRef}
+        onScroll={(event) => {
+          topRef.current = event.currentTarget.scrollTop
+        }}
+      >
+        {children}
+      </pre>
+    </div>
+  )
+}
+
 function Markdown({ text }) {
   return (
     <div className="md">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[
+          remarkGfm,
+          [remarkMath, { singleDollarTextMath: true }],
+        ]}
+        rehypePlugins={[
+          [rehypeKatex, { throwOnError: false, strict: false }],
+        ]}
         components={{
           a({ href, children, ...props }) {
             return (
@@ -43,19 +84,7 @@ function Markdown({ text }) {
               </a>
             )
           },
-          pre({ node, children, ...props }) {
-            return (
-              <div className="md-code-block">
-                <CopyButton
-                  className="md-code-copy"
-                  title="复制代码"
-                  size={12}
-                  text={() => textFromChildren(children)}
-                />
-                <pre {...props}>{children}</pre>
-              </div>
-            )
-          },
+          pre: CodeBlock,
         }}
       >
         {text}
@@ -408,6 +437,8 @@ export default function Chat({
   onOpenWorkflow,
   onDropFiles,
   onStop,
+  compacting = false,
+  onCompact,
 }) {
   const scrollRef = useRef(null)
   const innerRef = useRef(null)
@@ -502,7 +533,10 @@ export default function Chat({
       flowManualRef.current = ''
     }
     wasRunningRef.current = running
-    if (stickRef.current) {
+    // A chunk can arrive in the same frame as a wheel/pointer gesture. Give
+    // the reader a moment before auto-follow resumes, otherwise the scroll
+    // they just made is immediately undone.
+    if (stickRef.current && Date.now() - userAtRef.current > 180) {
       box.scrollTop = box.scrollHeight
       lastTopRef.current = box.scrollTop
       programmaticRef.current = Date.now()
@@ -517,6 +551,7 @@ export default function Chat({
     if (!box || !inner) return
     const follow = () => {
       if (!stickRef.current) return
+      if (Date.now() - userAtRef.current <= 180) return
       box.scrollTop = box.scrollHeight
       lastTopRef.current = box.scrollTop
       programmaticRef.current = Date.now()
@@ -540,8 +575,8 @@ export default function Chat({
     const distance = box.scrollHeight - top - box.clientHeight
     // Content growing under a programmatic follow can briefly look like the
     // reader is far from the bottom. Treat only a real upward movement as
-    // "stop following"; becoming close to the bottom always resumes.
-    if (distance < 48) stickRef.current = true
+    // "stop following"; only being essentially at the bottom resumes.
+    if (distance < 8) stickRef.current = true
     else if (top < lastTopRef.current - 2) stickRef.current = false
     lastTopRef.current = top
     updateFlowActive()
@@ -615,10 +650,10 @@ export default function Chat({
       <div className="chat_status">
         <span className="status-left">
           <span
-            className={`status-dot${running ? ' is-running' : ''}`}
+            className={`status-dot${running || compacting ? ' is-running' : ''}`}
             aria-hidden="true"
           />
-          {running ? '生成中…' : '就绪'}
+          {compacting ? '压缩上下文中…' : running ? '生成中…' : '就绪'}
         </span>
         {running ? (
           <button
@@ -629,6 +664,17 @@ export default function Chat({
           >
             <Square size={9} fill="currentColor" />
             停止
+          </button>
+        ) : null}
+        {!running && !compacting && messages.length > 0 ? (
+          <button
+            type="button"
+            className="status-compact"
+            title="总结前文并释放上下文（保留最近对话）"
+            onClick={onCompact}
+          >
+            <Eraser size={10} />
+            释放上下文
           </button>
         ) : null}
         {workflow?.hasWorkflow ? (

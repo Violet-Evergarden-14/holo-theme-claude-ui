@@ -2,46 +2,20 @@ import { useEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { basename } from '../lib/tools.js'
 
-const PROMPT_MARK = '__HOLO_PROMPT__'
-const COMPLETE_MARK = '__HOLO_COMPLETE__'
-
-function decodeBase64(value) {
-  try {
-    const bytes = Uint8Array.from(atob(value), (char) => char.charCodeAt(0))
-    return new TextDecoder().decode(bytes)
-  } catch {
-    return ''
-  }
-}
-
-function encodeBase64(text) {
-  const bytes = new TextEncoder().encode(text)
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
-}
-
-function lastToken(text) {
-  const match = text.match(/([^\s]*)$/)
-  return match ? match[1] : ''
-}
-
-function commonPrefix(values) {
-  if (!values.length) return ''
-  let prefix = values[0]
-  for (const value of values.slice(1)) {
-    while (prefix && !value.startsWith(prefix)) prefix = prefix.slice(0, -1)
-  }
-  return prefix
-}
-
+/**
+ * A real ConPTY-backed PowerShell terminal.
+ *
+ * The old implementation piped lines into a `while (ReadLine())` loop in
+ * PowerShell. That cannot interpret arrow keys or Ctrl+C, and every pasted
+ * newline becomes a command. xterm + node-pty gives the shell a real console,
+ * so PSReadLine owns line editing, history, completion and interrupts.
+ */
 export default function TerminalView({ termId, cwd, active }) {
   const containerRef = useRef(null)
   const termRef = useRef(null)
   const fitRef = useRef(null)
-  const pathRef = useRef(cwd || '')
+  const shellRef = useRef('')
 
   useEffect(() => {
     const container = containerRef.current
@@ -52,8 +26,8 @@ export default function TerminalView({ termId, cwd, active }) {
       fontSize: 12.5,
       lineHeight: 1.3,
       cursorBlink: true,
-      convertEol: true,
       scrollback: 6000,
+      windowsPty: { backend: 'conpty' },
       theme: {
         background: '#120f0b',
         foreground: '#f1e5d0',
@@ -83,115 +57,17 @@ export default function TerminalView({ termId, cwd, active }) {
     term.open(container)
     termRef.current = term
     fitRef.current = fit
-    try {
-      fit.fit()
-    } catch {
-      /* the panel can be hidden during mount */
-    }
 
-    let line = ''
-    let pending = ''
-    let busy = false
-
-    const prompt = (path = pathRef.current || '') => {
-      const where = path ? ` ${path}` : ''
-      term.write(
-        `\x1b[38;5;180mPS\x1b[0m\x1b[38;5;223m${where}\x1b[0m\x1b[38;5;180m>\x1b[0m `,
-      )
-    }
-
-    const redraw = () => {
-      term.write('\r\x1b[K')
-      prompt(pathRef.current)
-      if (line) term.write(line)
-    }
-
-    const handleCompletion = (payload) => {
-      let parsed = []
-      try {
-        parsed = JSON.parse(decodeBase64(payload) || '[]')
-      } catch {
-        return
-      }
-      const list = Array.isArray(parsed) ? parsed : parsed ? [parsed] : []
-      const values = list
-        .map((item) => String(item.text || ''))
-        .filter(Boolean)
-      if (!values.length) return
-      const token = lastToken(line)
-      if (values.length === 1) {
-        line = line.slice(0, line.length - token.length) + values[0]
-        redraw()
-        return
-      }
-      const prefix = commonPrefix(values)
-      if (prefix.length > token.length) {
-        line = line.slice(0, line.length - token.length) + prefix
-      }
-      term.write('\r\n')
-      const limit = 80
-      for (const item of list.slice(0, limit)) {
-        term.writeln(`  ${item.display || item.text || ''}`)
-      }
-      if (list.length > limit) {
-        term.writeln(`  … ${list.length - limit} more`)
-      }
-      redraw()
-    }
-
-    const consume = (text) => {
-      pending += text
-      while (true) {
-        const promptIndex = pending.indexOf(PROMPT_MARK)
-        const completeIndex = pending.indexOf(COMPLETE_MARK)
-        if (promptIndex === -1 && completeIndex === -1) break
-        const usePrompt =
-          promptIndex !== -1 &&
-          (completeIndex === -1 || promptIndex < completeIndex)
-        const index = usePrompt ? promptIndex : completeIndex
-        const mark = usePrompt ? PROMPT_MARK : COMPLETE_MARK
-        const before = pending.slice(0, index)
-        if (before) term.write(before)
-        const rest = pending.slice(index + mark.length)
-        const newline = rest.indexOf('\n')
-        if (newline === -1) {
-          pending = mark + rest
-          return
-        }
-        const payload = rest.slice(0, newline).replace(/\r$/, '').trim()
-        pending = rest.slice(newline + 1)
-        if (usePrompt) {
-          const path = decodeBase64(payload)
-          if (path) pathRef.current = path
-          busy = false
-          prompt(path || pathRef.current)
-        } else {
-          handleCompletion(payload)
-        }
-      }
-      if (!pending) return
-      let hold = 0
-      for (const mark of [PROMPT_MARK, COMPLETE_MARK]) {
-        for (
-          let size = Math.min(mark.length - 1, pending.length);
-          size > 0;
-          size -= 1
-        ) {
-          if (mark.startsWith(pending.slice(-size))) {
-            if (size > hold) hold = size
-            break
-          }
-        }
-      }
-      if (hold < pending.length) {
-        term.write(pending.slice(0, pending.length - hold))
-      }
-      pending = hold === 0 ? '' : pending.slice(pending.length - hold)
+    const sendSize = () => {
+      if (!term.cols || !term.rows) return
+      window.holo
+        .terminalResize({ id: termId, cols: term.cols, rows: term.rows })
+        .catch(() => {})
     }
 
     const offData = window.holo.onTerminalData((event) => {
       if (event.id !== termId) return
-      consume(event.data || '')
+      term.write(String(event.data || ''))
     })
     const offExit = window.holo.onTerminalExit((event) => {
       if (event.id !== termId) return
@@ -200,52 +76,31 @@ export default function TerminalView({ termId, cwd, active }) {
       )
     })
 
-    const handleInput = (data) => {
-      for (const char of data) {
-        if (char === '\r' || char === '\n') {
-          term.write('\r\n')
-          const command = line.trim()
-          line = ''
-          if (!command) {
-            prompt()
-            continue
-          }
-          busy = true
-          window.holo.terminalWrite({ id: termId, data: `${command}\n` })
-        } else if (char === '\x7f') {
-          if (line) {
-            line = line.slice(0, -1)
-            term.write('\b \b')
-          }
-        } else if (char === '\x03') {
-          line = ''
-          term.write('^C\r\n')
-          prompt()
-        } else if (char >= ' ') {
-          line += char
-          term.write(char)
-        }
-      }
-    }
+    const input = term.onData((data) => {
+      window.holo.terminalWrite({ id: termId, data }).catch(() => {})
+    })
+    const resize = term.onResize(sendSize)
 
-    const requestCompletion = () => {
-      if (busy) return
-      window.holo.terminalWrite({
-        id: termId,
-        data: `${COMPLETE_MARK}${encodeBase64(line)}\n`,
+    try {
+      fit.fit()
+    } catch {
+      /* the panel can be hidden during mount */
+    }
+    sendSize()
+
+    // The shell may have printed its first prompt before this view mounted.
+    // Main keeps that output buffered until attach and flushes it as a normal
+    // terminal:data event, preserving order with later output.
+    window.holo
+      .terminalAttach({ id: termId })
+      .then((result) => {
+        if (result && result.shell) shellRef.current = result.shell
       })
-    }
+      .catch(() => {})
 
-    const readClipboard = async () => {
-      try {
-        const text = await window.holo.readClipboard()
-        if (text) {
-          handleInput(String(text).replace(/\r\n/g, '\r').replace(/\n/g, '\r'))
-        }
-      } catch {
-        /* clipboard unavailable */
-      }
-    }
+    const isPowerShell = () =>
+      shellRef.current === 'powershell' ||
+      (!shellRef.current && /Windows/i.test(navigator.userAgent))
 
     const copySelection = async () => {
       const selection = term.getSelection()
@@ -259,18 +114,51 @@ export default function TerminalView({ termId, cwd, active }) {
       return true
     }
 
+    const pasteClipboard = () => {
+      // Let PSReadLine paste from the Windows clipboard. Unlike writing the
+      // text straight into the pty, this inserts multi-line text into the
+      // editing buffer and waits for Enter instead of executing line by line.
+      if (isPowerShell()) {
+        window.holo.terminalWrite({ id: termId, data: '\x16' }).catch(() => {})
+        return
+      }
+      window.holo
+        .readClipboard()
+        .then((text) => {
+          if (text) term.paste(String(text))
+        })
+        .catch(() => {})
+    }
+
+    // The same Ctrl+V can arrive both as a keydown and as a native paste
+    // event. PSReadLine pastes the whole clipboard for each one, so collapse
+    // the burst into a single paste.
+    let lastPasteAt = 0
+    const requestPaste = () => {
+      const now = Date.now()
+      if (now - lastPasteAt < 500) return
+      lastPasteAt = now
+      pasteClipboard()
+    }
+
+    // A native paste event (context menu, Shift+Insert, etc.) would bypass
+    // the key handler and dump raw text into the shell. Route PowerShell
+    // pastes through PSReadLine's own Ctrl+V handler instead.
+    const onPaste = (event) => {
+      if (!isPowerShell()) return
+      event.preventDefault()
+      event.stopPropagation()
+      requestPaste()
+    }
+    container.addEventListener('paste', onPaste, true)
+
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true
       const key = event.key.toLowerCase()
       const ctrl = event.ctrlKey || event.metaKey
 
-      if (key === 'tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-        event.preventDefault()
-        requestCompletion()
-        return false
-      }
-      // Windows Terminal conventions: Ctrl+C copies a selection, Ctrl+V
-      // pastes. With no selection Ctrl+C falls through to the line editor.
+      // Windows Terminal conventions: Ctrl+C copies a selection; without a
+      // selection it falls through to the shell as a real interrupt (^C).
       if (ctrl && key === 'c') {
         if (term.hasSelection()) {
           event.preventDefault()
@@ -279,9 +167,9 @@ export default function TerminalView({ termId, cwd, active }) {
         }
         return true
       }
-      if (ctrl && key === 'v') {
+      if ((ctrl && key === 'v') || (event.shiftKey && key === 'insert')) {
         event.preventDefault()
-        readClipboard()
+        if (!event.repeat) requestPaste()
         return false
       }
       if (ctrl && key === 'insert') {
@@ -289,28 +177,13 @@ export default function TerminalView({ termId, cwd, active }) {
         copySelection()
         return false
       }
-      if (event.shiftKey && key === 'insert') {
-        event.preventDefault()
-        readClipboard()
-        return false
-      }
       return true
     })
 
-    const input = term.onData(handleInput)
-
-    pathRef.current = cwd || ''
-    term.writeln(
-      `\x1b[38;5;180mHOLO TERMINAL\x1b[0m \x1b[38;5;244m· PowerShell · ${basename(cwd || '')}\x1b[0m`,
-    )
-    term.writeln(
-      '\x1b[38;5;244mTab 补全 · Ctrl+C 复制选区 / Ctrl+V 粘贴\x1b[0m',
-    )
-    term.writeln('')
-    prompt(pathRef.current)
-
     return () => {
+      container.removeEventListener('paste', onPaste, true)
       input.dispose()
+      resize.dispose()
       offData()
       offExit()
       term.dispose()
@@ -323,11 +196,11 @@ export default function TerminalView({ termId, cwd, active }) {
     const onAction = (event) => {
       if (event.detail?.termId !== termId) return
       if (event.detail.action === 'clear') {
+        // Ctrl+L is PSReadLine's clear-screen and redraw-prompt command.
+        window.holo
+          .terminalWrite({ id: termId, data: '\x0c' })
+          .catch(() => {})
         termRef.current?.clear()
-        const where = pathRef.current ? ` ${pathRef.current}` : ''
-        termRef.current?.write(
-          `\x1b[38;5;180mPS\x1b[0m\x1b[38;5;223m${where}\x1b[0m\x1b[38;5;180m>\x1b[0m `,
-        )
       }
       if (event.detail.action === 'focus') termRef.current?.focus()
     }

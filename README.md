@@ -11,7 +11,7 @@
 
 <p align="center">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-c8a04a">
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.19-c8a04a">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.20-c8a04a">
   <img alt="platform" src="https://img.shields.io/badge/Windows-x64-c8a04a">
   <img alt="electron" src="https://img.shields.io/badge/Electron-45-c8a04a">
   <img alt="engine" src="https://img.shields.io/badge/engine-Claude%20Code%20Agent%20SDK-c8a04a">
@@ -119,6 +119,9 @@ Holo Claude 桌面壳
 | **计划优先的工作流** | TodoWrite 的顶层步骤可折叠，展开看 PowerShell、文件修改、子 agent；无计划时按工具/文件归组 |
 | **对话流程轨道** | 聊天右侧的流程轨道，按用户提问定位，当前一轮高亮，点击跳转 |
 | **完整工作区** | 文件树、文件编辑/预览、PDF、Markdown、Office、图片、多个 PowerShell 终端、内置浏览器 |
+| **公式与幻灯片** | `$...$` / `$$...$$` 用 KaTeX 渲染；PPTX 整页渲染，含 OMML 公式时优先调用本机 PowerPoint 导出 PDF |
+| **上下文压缩** | 900k 自动 compact；状态栏可手动「释放上下文」，摘要后继续对话 |
+| **Token 统计** | 底边栏累计显示本次会话输入/输出 token，自动用 k/M 缩写 |
 | **图片与文件拖入** | 图片自动缩放压缩；任意文件拖入后转成路径引用 |
 | **文件树实时刷新** | 监听工作区变化，外部新建/删除/重命名自动更新 |
 | **复制** | 整个对话、单条消息、代码块都能一键复制 |
@@ -135,7 +138,7 @@ Holo Claude 桌面壳
 下载 [Releases](https://github.com/Violet-Evergarden-14/holo-theme-claude-ui/releases) 里的最新安装包：
 
 ```text
-Holo-Claude-0.3.19-Setup.exe
+Holo-Claude-0.3.20-Setup.exe
 ```
 
 也提供免安装目录（解压后运行 `Holo Claude.exe`）。目前只构建 **Windows x64**。

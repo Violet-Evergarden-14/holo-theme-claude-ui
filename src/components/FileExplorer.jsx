@@ -321,11 +321,12 @@ export default function FileExplorer({
       if (event.key === 'Escape') close()
     }
     window.addEventListener('resize', close)
-    document.addEventListener('scroll', close, true)
+    // Do not listen to document scroll here: while the assistant is
+    // streaming, the chat auto-scrolls and would close this menu the moment
+    // it opens. Menu clicks and Escape are handled below.
     document.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('resize', close)
-      document.removeEventListener('scroll', close, true)
       document.removeEventListener('keydown', onKey, true)
     }
   }, [menu])

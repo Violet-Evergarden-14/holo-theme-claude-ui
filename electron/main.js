@@ -16,6 +16,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
 import { spawn } from 'node:child_process'
+import pty from 'node-pty'
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -312,48 +313,6 @@ async function checkForUpdates() {
 
 const terminals = new Map()
 
-const PS_LOOP = `
-$ErrorActionPreference = 'Continue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
-while ($true) {
-  $line = [Console]::In.ReadLine()
-  if ($null -eq $line) { break }
-  if ($line -eq '__HOLO_EXIT__') { break }
-  if ($line.StartsWith('__HOLO_COMPLETE__')) {
-    try {
-      $raw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line.Substring(17)))
-      $completion = [System.Management.Automation.CommandCompletion]::CompleteInput($raw, $raw.Length, $null)
-      $items = @()
-      foreach ($m in $completion.CompletionMatches) {
-        $items += [pscustomobject]@{
-          text = [string]$m.CompletionText
-          display = [string]$m.ListItemText
-          kind = [string]$m.ResultType
-        }
-      }
-      $json = ConvertTo-Json -InputObject $items -Compress -Depth 4
-      if (-not $json) { $json = '[]' }
-      $out = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$json))
-      [Console]::Out.WriteLine('__HOLO_COMPLETE__' + $out)
-    } catch {
-      [Console]::Out.WriteLine('__HOLO_COMPLETE__' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('[]')))
-    }
-    [Console]::Out.Flush()
-    continue
-  }
-  try {
-    $out = Invoke-Expression $line 2>&1 | Out-String
-    if ($out.Length -gt 0) { [Console]::Out.Write($out) }
-  } catch {
-    [Console]::Out.WriteLine($_.Exception.Message)
-  }
-  $p = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($PWD.Path))
-  [Console]::Out.WriteLine('__HOLO_PROMPT__' + $p)
-  [Console]::Out.Flush()
-}
-`
-
 function terminalCwd(value) {
   try {
     if (typeof value === 'string' && path.isAbsolute(value)) {
@@ -365,33 +324,41 @@ function terminalCwd(value) {
   return os.homedir()
 }
 
-function spawnTerminal(cwd) {
+function terminalSize(value, fallback) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.max(20, Math.min(500, Math.trunc(number)))
+}
+
+function spawnTerminal(cwd, cols = 80, rows = 24) {
   const dir = terminalCwd(cwd)
   const env = { ...process.env, TERM: 'xterm-256color' }
   applyProxyEnv(env, loadAppConfig(app).proxy)
+  const size = {
+    cols: terminalSize(cols, 80),
+    rows: terminalSize(rows, 24),
+  }
   if (process.platform === 'win32') {
-    const encoded = Buffer.from(PS_LOOP, 'utf16le').toString('base64')
     return {
       dir,
-      child: spawn(
-        'powershell.exe',
-        ['-NoLogo', '-NoProfile', '-EncodedCommand', encoded],
-        {
-          cwd: dir,
-          env,
-          windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        },
-      ),
+      shell: 'powershell',
+      proc: pty.spawn('powershell.exe', ['-NoLogo', '-NoProfile'], {
+        name: 'xterm-256color',
+        cwd: dir,
+        env,
+        ...size,
+        useConpty: true,
+      }),
     }
   }
   return {
     dir,
-    child: spawn(process.env.SHELL || 'bash', ['-l'], {
+    shell: 'bash',
+    proc: pty.spawn(process.env.SHELL || 'bash', ['-l'], {
+      name: 'xterm-256color',
       cwd: dir,
       env,
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      ...size,
     }),
   }
 }
@@ -771,9 +738,9 @@ function createWindow() {
   win.on('closed', () => {
     win = null
     if (runner) runner.interrupt()
-    for (const child of terminals.values()) {
+    for (const entry of terminals.values()) {
       try {
-        child.kill()
+        entry.proc.kill()
       } catch {
         /* ignore */
       }
@@ -940,6 +907,123 @@ function decodeXml(value) {
     .replace(/&amp;/g, '&')
 }
 
+function psQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`
+}
+
+function runPowerShell(script, timeoutMs = 120000) {
+  return new Promise((resolve, reject) => {
+    const encoded = Buffer.from(script, 'utf16le').toString('base64')
+    const child = spawn(
+      'powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
+    )
+    let stderr = ''
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8')
+    })
+    const timer = setTimeout(() => {
+      try {
+        child.kill()
+      } catch {
+        /* ignore */
+      }
+      reject(new Error('PowerPoint 导出超时'))
+    }, timeoutMs)
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      if (code === 0) resolve()
+      else reject(new Error(stderr || `PowerPoint 导出失败（${code}）`))
+    })
+  })
+}
+
+/**
+ * PowerPoint is the only reliable renderer for OMML equations and complex
+ * layouts. When it is installed, export a temporary PDF and let the existing
+ * PDF viewer display the slides; otherwise the caller falls back to
+ * pptx-preview. Never fail opening the PPTX because export is unavailable.
+ */
+async function exportPptxPdfNow(buffer) {
+  if (process.platform !== 'win32') return null
+  const stem = `holo-pptx-${randomUUID()}`
+  const input = path.join(os.tmpdir(), `${stem}.pptx`)
+  const output = path.join(os.tmpdir(), `${stem}.pdf`)
+  try {
+    fs.writeFileSync(input, buffer)
+    const script = `
+$ErrorActionPreference = 'Stop'
+$app = New-Object -ComObject PowerPoint.Application
+try {
+  try { $app.AutomationSecurity = 3 } catch {}
+  $pres = $app.Presentations.Open(${psQuote(input)}, -1, 0, 0)
+  try { $pres.SaveAs(${psQuote(output)}, 32) } finally { $pres.Close() }
+} finally {
+  $app.Quit()
+  [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null
+}
+`
+    await runPowerShell(script, 45000)
+    if (!fs.existsSync(output)) return null
+    return fs.readFileSync(output)
+  } catch {
+    return null
+  } finally {
+    try {
+      fs.unlinkSync(input)
+    } catch {
+      /* ignore */
+    }
+    try {
+      fs.unlinkSync(output)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+const pptxPdfCache = new Map()
+const pptxPdfPending = new Map()
+let pptxExportChain = Promise.resolve()
+
+/** PowerPoint COM is a single-instance server; never run two exports at once. */
+function exportPptxPdf(buffer) {
+  const run = () => exportPptxPdfNow(buffer)
+  const next = pptxExportChain.then(run, run)
+  pptxExportChain = next.catch(() => {})
+  return next
+}
+
+function cachedPptxPdf(target, buffer) {
+  let key = target
+  try {
+    const stat = fs.statSync(target)
+    key = `${target}|${stat.size}|${stat.mtimeMs}`
+  } catch {
+    /* fall back to the path */
+  }
+  if (pptxPdfCache.has(key)) return Promise.resolve(pptxPdfCache.get(key))
+  if (pptxPdfPending.has(key)) return pptxPdfPending.get(key)
+  const task = exportPptxPdf(buffer)
+    .then((pdf) => {
+      if (pdf) {
+        if (pptxPdfCache.size >= 3) {
+          pptxPdfCache.delete(pptxPdfCache.keys().next().value)
+        }
+        pptxPdfCache.set(key, pdf)
+      }
+      return pdf
+    })
+    .finally(() => pptxPdfPending.delete(key))
+  pptxPdfPending.set(key, task)
+  return task
+}
+
 async function readOffice(target, ext, meta) {
   const buffer = fs.readFileSync(target)
   if (ext === '.docx') {
@@ -1030,8 +1114,10 @@ async function readOffice(target, ext, meta) {
         return an - bn
       })
     const slides = []
+    let hasMath = false
     for (const name of names) {
       const xml = await zip.file(name).async('string')
+      if (/<m:oMath\b|<a14:m\b/.test(xml)) hasMath = true
       const paragraphs = [...xml.matchAll(/<a:p\b[\s\S]*?<\/a:p>/g)].map(
         (paragraph) =>
           [...paragraph[0].matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g)]
@@ -1044,11 +1130,25 @@ async function readOffice(target, ext, meta) {
         title: paragraphs.find((text) => text.trim()) || '',
       })
     }
+    // OMML equations are not supported by pptx-preview. If PowerPoint is
+    // available, export a temporary PDF so equations and layout stay intact.
+    const pdf = hasMath ? await cachedPptxPdf(target, buffer) : null
     return {
       ok: true,
       ...meta,
       binary: false,
-      office: { kind: 'pptx', slides, editable: true },
+      office: {
+        kind: 'pptx',
+        slides,
+        editable: true,
+        hasMath,
+        ...(pdf
+          ? { pdfBase64: pdf.toString('base64') }
+          : {
+              // Fallback renderer needs the original package.
+              data: buffer.toString('base64'),
+            }),
+      },
     }
   }
   throw new Error('暂不支持这种 Office 格式')
@@ -1503,57 +1603,77 @@ function registerIpc() {
 
   ipcMain.handle('terminal:start', (_event, payload) => {
     try {
-      const { child, dir } = spawnTerminal(payload && payload.cwd)
+      const { proc, dir, shell } = spawnTerminal(
+        payload && payload.cwd,
+        payload && payload.cols,
+        payload && payload.rows,
+      )
       const id = randomUUID()
-      terminals.set(id, child)
-      child.stdout.on('data', (chunk) => {
-        send('terminal:data', { id, data: chunk.toString('utf8') })
+      const entry = { proc, shell, attached: false, buffer: [] }
+      terminals.set(id, entry)
+      proc.onData((data) => {
+        if (entry.attached) {
+          send('terminal:data', { id, data })
+        } else {
+          entry.buffer.push(data)
+          if (entry.buffer.length > 200) entry.buffer.shift()
+        }
       })
-      child.stderr.on('data', (chunk) => {
-        send('terminal:data', { id, data: chunk.toString('utf8') })
-      })
-      child.on('error', (error) => {
-        send('terminal:data', {
-          id,
-          data: `\r\n[shell error] ${error.message}\r\n`,
-        })
-      })
-      child.on('exit', (code) => {
+      proc.onExit(({ exitCode }) => {
         terminals.delete(id)
-        send('terminal:exit', { id, code })
+        send('terminal:exit', { id, code: exitCode })
       })
-      return { ok: true, id, cwd: dir }
+      return { ok: true, id, cwd: dir, shell }
     } catch (error) {
       return { ok: false, error: String((error && error.message) || error) }
     }
   })
 
-  ipcMain.handle('terminal:write', (_event, payload) => {
-    const child = terminals.get(payload && payload.id)
-    if (!child || !child.stdin || !child.stdin.writable) {
-      return { ok: false }
+  ipcMain.handle('terminal:attach', (_event, payload) => {
+    const entry = terminals.get(payload && payload.id)
+    if (!entry) return { ok: false }
+    entry.attached = true
+    if (entry.buffer.length) {
+      send('terminal:data', {
+        id: payload.id,
+        data: entry.buffer.join(''),
+      })
+      entry.buffer = []
     }
-    child.stdin.write(String(payload.data ?? ''))
+    return { ok: true, shell: entry.shell }
+  })
+
+  ipcMain.handle('terminal:write', (_event, payload) => {
+    const entry = terminals.get(payload && payload.id)
+    if (!entry) return { ok: false }
+    entry.proc.write(String(payload.data ?? ''))
     return { ok: true }
+  })
+
+  ipcMain.handle('terminal:resize', (_event, payload) => {
+    const entry = terminals.get(payload && payload.id)
+    if (!entry) return { ok: false }
+    try {
+      entry.proc.resize(
+        terminalSize(payload && payload.cols, 80),
+        terminalSize(payload && payload.rows, 24),
+      )
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) }
+    }
   })
 
   ipcMain.handle('terminal:stop', (_event, payload) => {
     const id = payload && payload.id
-    const child = terminals.get(id)
-    if (!child) return { ok: true }
+    const entry = terminals.get(id)
+    if (!entry) return { ok: true }
     terminals.delete(id)
     try {
-      child.stdin.write('__HOLO_EXIT__\n')
+      entry.proc.kill()
     } catch {
-      /* ignore */
+      /* already gone */
     }
-    setTimeout(() => {
-      try {
-        child.kill()
-      } catch {
-        /* ignore */
-      }
-    }, 250)
     return { ok: true }
   })
 
@@ -1566,6 +1686,12 @@ function registerIpc() {
       throw new Error('尚未配置模型接入，请先在设置里选择来源')
     }
     const config = loadAppConfig(app)
+    if (
+      provider.source === 'custom' &&
+      !String(provider.env.ANTHROPIC_MODEL || '').trim()
+    ) {
+      throw new Error('当前模型来源还没有可用模型，请先在设置里选择模型')
+    }
     applyProxyEnv(provider.env, config.proxy)
     const effort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(
       config.effort,
@@ -1622,6 +1748,60 @@ function registerIpc() {
         send('agent:event', { kind: 'status', running: false })
       })
     return { ok: true, runId: runner.runId }
+  })
+
+  ipcMain.handle('agent:compact', async (_event, payload) => {
+    if (!runner) return { ok: false, error: '引擎还没有启动' }
+    if (runner.running) {
+      return { ok: false, error: '当前正在生成，请等这一轮结束后再释放上下文' }
+    }
+    const sdkSessionId = String((payload && payload.sdkSessionId) || '')
+    if (!sdkSessionId) {
+      return { ok: false, error: '当前会话还没有可压缩的上下文' }
+    }
+    try {
+      const provider = buildAgentEnv(app)
+      if (!provider.configured) {
+        return { ok: false, error: '尚未配置模型接入，请先在设置里选择来源' }
+      }
+      const config = loadAppConfig(app)
+      if (
+        provider.source === 'custom' &&
+        !String(provider.env.ANTHROPIC_MODEL || '').trim()
+      ) {
+        return {
+          ok: false,
+          error: '当前模型来源还没有可用模型，请先在设置里选择模型',
+        }
+      }
+      applyProxyEnv(provider.env, config.proxy)
+      const effort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(
+        config.effort,
+      )
+        ? config.effort
+        : undefined
+      const model = String(config.selectedModel || '').trim() || undefined
+      const permissionMode = ['default', 'acceptEdits', 'plan', 'auto'].includes(
+        config.permissionMode,
+      )
+        ? config.permissionMode
+        : 'default'
+      await runner.send({
+        prompt: '/compact',
+        cwd: (payload && payload.cwd) || config.lastCwd,
+        sdkSessionId,
+        model: model || null,
+        permissionMode,
+        effort,
+        ultracode: Boolean(config.ultracode),
+        env: provider.env,
+        settingSources: provider.settingSources,
+        command: true,
+      })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) }
+    }
   })
 
   ipcMain.handle('agent:interrupt', () => {

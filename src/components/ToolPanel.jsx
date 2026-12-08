@@ -8,6 +8,7 @@ import {
   Eye,
   FileText,
   Globe2,
+  Loader2,
   Minus,
   Pencil,
   Plus,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react'
 import DOMPurify from 'dompurify'
+import JSZip from 'jszip'
 import TerminalView from './TerminalView.jsx'
 import BrowserView from './BrowserView.jsx'
 import PdfPreview from './PdfPreview.jsx'
@@ -380,11 +382,154 @@ function XlsxEditor({ sheets, cwd, rel, panelActive = true }) {
   )
 }
 
-function PptxEditor({ slides, cwd, rel, panelActive = true }) {
+async function readPptxSize(bytes) {
+  try {
+    const zip = await JSZip.loadAsync(bytes)
+    const file = zip.file('ppt/presentation.xml')
+    if (!file) return { width: 960, height: 540 }
+    const xml = await file.async('string')
+    const match = xml.match(
+      /<p:sldSz\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/i,
+    )
+    if (!match) return { width: 960, height: 540 }
+    return {
+      width: Math.max(320, Math.round(Number(match[1]) / 9525)),
+      height: Math.max(180, Math.round(Number(match[2]) / 9525)),
+    }
+  } catch {
+    return { width: 960, height: 540 }
+  }
+}
+
+function PptxPreview({ data, panelActive }) {
+  const hostRef = useRef(null)
+  const applyZoomRef = useRef(null)
+  const zoomLevelRef = useRef(1.5)
+  const [zoomLevel, setZoomLevel] = useState(1.5)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    zoomLevelRef.current = zoomLevel
+    applyZoomRef.current?.()
+  }, [zoomLevel])
+
+  useEffect(() => {
+    if (!data || !panelActive) return undefined
+    let cancelled = false
+    let viewer = null
+    let resizeObserver = null
+    setLoading(true)
+    setError('')
+    ;(async () => {
+      try {
+        const { init } = await import('pptx-preview')
+        if (cancelled || !hostRef.current) return
+        const raw = atob(String(data))
+        const bytes = new Uint8Array(raw.length)
+        for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i)
+        // Render at the deck's native size; the library does not scale the
+        // internal slide master when given a smaller preview width, which
+        // clipped most text. Zoom the finished wrapper to fit the panel.
+        const size = await readPptxSize(bytes)
+        viewer = init(hostRef.current, {
+          width: size.width,
+          height: size.height,
+          mode: 'list',
+        })
+        await viewer.preview(bytes.buffer)
+        if (cancelled) {
+          viewer.destroy()
+          return
+        }
+        const applyZoom = () => {
+          const host = hostRef.current
+          const wrapper = host?.querySelector('.pptx-preview-wrapper')
+          if (!host || !wrapper) return
+          const available = Math.max(160, host.clientWidth - 24)
+          const fit = Math.max(0.15, Math.min(1.5, available / size.width))
+          wrapper.style.zoom = String(
+            Math.max(0.1, Math.min(4, fit * zoomLevelRef.current)),
+          )
+        }
+        applyZoomRef.current = applyZoom
+        applyZoom()
+        if (hostRef.current) {
+          resizeObserver = new ResizeObserver(applyZoom)
+          resizeObserver.observe(hostRef.current)
+        }
+        setLoading(false)
+      } catch (err) {
+        if (!cancelled) {
+          setLoading(false)
+          setError(String((err && err.message) || err))
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+      resizeObserver?.disconnect()
+      applyZoomRef.current = null
+      try {
+        viewer?.destroy()
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [data, panelActive])
+
+  return (
+    <div className="pptx-render-wrap">
+      <div className="pptx-render-bar">
+        <button
+          type="button"
+          title="缩小"
+          disabled={zoomLevel <= 1}
+          onClick={() => setZoomLevel((value) => Math.max(1, value / 1.25))}
+        >
+          <Minus size={12} />
+        </button>
+        <span>{Math.round(zoomLevel * 100)}%</span>
+        <button
+          type="button"
+          title="放大"
+          disabled={zoomLevel >= 4}
+          onClick={() => setZoomLevel((value) => Math.min(4, value * 1.25))}
+        >
+          <Plus size={12} />
+        </button>
+        <button type="button" onClick={() => setZoomLevel(1)}>
+          适宽
+        </button>
+      </div>
+      <div ref={hostRef} className="pptx-render-host" />
+      {loading ? (
+        <div className="workspace-hint pptx-render-status">正在渲染幻灯片…</div>
+      ) : null}
+      {error ? (
+        <div className="workspace-hint is-error pptx-render-status">
+          幻灯片渲染失败：{error}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function PptxEditor({
+  slides,
+  data,
+  pdfBase64,
+  cwd,
+  rel,
+  panelActive = true,
+}) {
   const [local, setLocal] = useState(() =>
     slides.map((slide) => ({ ...slide, paragraphs: [...slide.paragraphs] })),
   )
   const [active, setActive] = useState(0)
+  const [mode, setMode] = useState(
+    pdfBase64 || data ? 'preview' : 'text',
+  )
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [dirty, setDirty] = useState(false)
@@ -405,7 +550,7 @@ function PptxEditor({ slides, cwd, rel, panelActive = true }) {
   }
 
   const save = async () => {
-    if (!dirty || !panelActive) return
+    if (mode !== 'text' || !dirty || !panelActive) return
     setSaving(true)
     setMessage('')
     const result = await window.holo.saveOffice({
@@ -454,48 +599,82 @@ function PptxEditor({ slides, cwd, rel, panelActive = true }) {
   return (
     <div className="pptx-editor" ref={rootRef}>
       <div className="office-editor-bar">
-        <span>只编辑文字；版式、图片与动画保持原样</span>
+        <div className="pptx-mode-tabs">
+          <button
+            type="button"
+            className={mode === 'preview' ? 'is-active' : ''}
+            onClick={() => setMode('preview')}
+          >
+            <Eye size={12} />
+            幻灯片
+          </button>
+          <button
+            type="button"
+            className={mode === 'text' ? 'is-active' : ''}
+            onClick={() => setMode('text')}
+          >
+            <Pencil size={12} />
+            文字编辑
+          </button>
+        </div>
+        <span>
+          {mode === 'preview'
+            ? pdfBase64
+              ? '由 PowerPoint 渲染，公式与版式完整'
+              : '按原版式渲染；切到文字编辑可改文本框内容'
+            : '只编辑文字；版式、图片与动画保持原样'}
+        </span>
         {message ? <b>{message}</b> : null}
         <button
           type="button"
           className="btn primary"
-          disabled={!dirty || saving}
+          disabled={mode !== 'text' || !dirty || saving}
           onClick={save}
         >
           <Save size={13} />
           {saving ? '保存中…' : '保存'}
         </button>
       </div>
-      <div className="xlsx-sheet-tabs">
-        {local.map((item, index) => (
-          <button
-            key={item.name}
-            type="button"
-            className={`xlsx-sheet-tab${index === active ? ' is-active' : ''}`}
-            onClick={() => setActive(index)}
-          >
-            Slide {index + 1}
-          </button>
-        ))}
-      </div>
-      <div className="pptx-slide">
-        <h4>
-          Slide {active + 1}
-          {slide?.title ? <small>{slide.title}</small> : null}
-        </h4>
-        {(slide?.paragraphs || []).length === 0 ? (
-          <div className="workspace-hint">这一页没有可编辑文字。</div>
+      {mode === 'preview' ? (
+        pdfBase64 ? (
+          <PdfPreview data={pdfBase64} />
         ) : (
-          slide.paragraphs.map((paragraph, index) => (
-            <textarea
-              key={index}
-              value={paragraph}
-              placeholder="（空段落）"
-              onChange={(event) => updateParagraph(index, event.target.value)}
-            />
-          ))
-        )}
-      </div>
+          <PptxPreview data={data} panelActive={panelActive} />
+        )
+      ) : (
+        <>
+          <div className="xlsx-sheet-tabs">
+            {local.map((item, index) => (
+              <button
+                key={item.name}
+                type="button"
+                className={`xlsx-sheet-tab${index === active ? ' is-active' : ''}`}
+                onClick={() => setActive(index)}
+              >
+                Slide {index + 1}
+              </button>
+            ))}
+          </div>
+          <div className="pptx-slide">
+            <h4>
+              Slide {active + 1}
+              {slide?.title ? <small>{slide.title}</small> : null}
+            </h4>
+            {(slide?.paragraphs || []).length === 0 ? (
+              <div className="workspace-hint">这一页没有可编辑文字。</div>
+            ) : (
+              slide.paragraphs.map((paragraph, index) => (
+                <textarea
+                  key={index}
+                  value={paragraph}
+                  placeholder="（空段落）"
+                  onChange={(event) => updateParagraph(index, event.target.value)}
+                />
+              ))
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -512,10 +691,32 @@ function OfficePreview({ office, cwd, rel, panelActive = true }) {
   }
   if (office.kind === 'pptx') {
     return (
-      <PptxEditor slides={office.slides} cwd={cwd} rel={rel} panelActive={panelActive} />
+      <PptxEditor
+        slides={office.slides}
+        data={office.data}
+        pdfBase64={office.pdfBase64}
+        cwd={cwd}
+        rel={rel}
+        panelActive={panelActive}
+      />
     )
   }
   return null
+}
+
+function FileLoading({ name }) {
+  return (
+    <div className="file-loading">
+      <div className="file-loading-mark">
+        <Loader2 size={22} className="spin" />
+      </div>
+      <b>正在打开 {name || '文件'}…</b>
+      <span>PPT 正在由 PowerPoint 渲染，第一次会多等几秒；公式和版式会完整保留。</span>
+      <div className="file-loading-line">
+        <i />
+      </div>
+    </div>
+  )
 }
 
 function FilePreview({ file, cwd, onOpenExternal, panelActive = true }) {
@@ -552,6 +753,9 @@ function FilePreview({ file, cwd, onOpenExternal, panelActive = true }) {
 
   if (!current) {
     return <div className="workspace-hint">从左侧文件树选择一个文件</div>
+  }
+  if (current.loading) {
+    return <FileLoading name={current.name || current.rel} />
   }
   if (current.error) {
     return <div className="workspace-hint is-error">{current.error}</div>
@@ -847,9 +1051,19 @@ export default function ToolPanel({
     if (!file) return
     const key = `file:${file.rel || file.name || 'file'}`
     setDocs((prev) => {
-      // Keep the mounted preview (and any unsaved draft) when the same file
-      // is clicked again. Closing the tab and reopening refreshes it.
-      if (prev.some((doc) => doc.key === key)) return prev
+      const index = prev.findIndex((doc) => doc.key === key)
+      if (index >= 0) {
+        const existing = prev[index]
+        if (existing.file === file) return prev
+        // Replace a loading placeholder when its real content arrives, but
+        // keep the mounted preview (and unsaved draft) after that.
+        if (existing.file?.loading || file?.loading) {
+          const next = prev.slice()
+          next[index] = { ...existing, file }
+          return next
+        }
+        return prev
+      }
       return [...prev, { key, file }]
     })
     setActiveKey(key)

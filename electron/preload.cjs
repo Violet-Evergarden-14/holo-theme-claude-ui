@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('holo', {
   },
 
   sendMessage: (payload) => ipcRenderer.invoke('agent:send', payload),
+  compactContext: (payload) => ipcRenderer.invoke('agent:compact', payload),
   interrupt: () => ipcRenderer.invoke('agent:interrupt'),
   newAgentSession: () => ipcRenderer.invoke('agent:new-session'),
   respondPermission: (id, decision) =>
@@ -44,7 +45,9 @@ contextBridge.exposeInMainWorld('holo', {
   pickWorkspaceFile: (payload) => ipcRenderer.invoke('workspace:pick', payload),
 
   terminalStart: (payload) => ipcRenderer.invoke('terminal:start', payload),
+  terminalAttach: (payload) => ipcRenderer.invoke('terminal:attach', payload),
   terminalWrite: (payload) => ipcRenderer.invoke('terminal:write', payload),
+  terminalResize: (payload) => ipcRenderer.invoke('terminal:resize', payload),
   terminalStop: (payload) => ipcRenderer.invoke('terminal:stop', payload),
 
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),

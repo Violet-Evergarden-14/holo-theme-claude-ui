@@ -5,6 +5,17 @@ import { prepareImage, readImageFile } from '../lib/images.js'
 import ModeMenu, { ModeIcon } from './ModeMenu.jsx'
 import { MODE_LABELS } from '../lib/modes.js'
 
+function formatTokens(value) {
+  const number = Number(value) || 0
+  if (number < 1000) return String(number)
+  if (number < 1_000_000) {
+    const scaled = number / 1000
+    return `${scaled.toFixed(scaled >= 100 ? 0 : 1)}k`
+  }
+  const scaled = number / 1_000_000
+  return `${scaled.toFixed(scaled >= 10 ? 0 : 1)}M`
+}
+
 export default function Composer({
   draft,
   setDraft,
@@ -255,8 +266,11 @@ export default function Composer({
           </div>
           <span className="composer-meta">
             {usage ? (
-              <span className="composer-usage">
-                ↑{usage.input_tokens || 0} ↓{usage.output_tokens || 0}
+              <span
+                className="composer-usage"
+                title={`累计输入 ${usage.input_tokens || 0} · 累计输出 ${usage.output_tokens || 0} · 缓存读取 ${usage.cache_read_input_tokens || 0}`}
+              >
+                ↑{formatTokens(usage.input_tokens)} ↓{formatTokens(usage.output_tokens)}
               </span>
             ) : null}
             {cwd ? (

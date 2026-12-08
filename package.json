@@ -1,7 +1,7 @@
 {
   "name": "holo-claude-desktop",
   "private": true,
-  "version": "0.3.19",
+  "version": "0.3.20",
   "description": "A Holo-themed desktop client for Claude Code",
   "author": "Violet-Evergarden-14",
   "license": "MIT",
@@ -26,13 +26,18 @@
     "dompurify": "^3.5.1",
     "html-to-docx": "^2.0.0",
     "jszip": "^3.10.2",
+    "katex": "^0.19.1",
     "lucide-react": "^1.86.0",
     "mammoth": "^1.13.0",
+    "node-pty": "^1.1.0",
     "pdfjs-dist": "^6.5.438",
+    "pptx-preview": "^1.0.7",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {

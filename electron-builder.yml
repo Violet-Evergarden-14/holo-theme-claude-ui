@@ -14,8 +14,13 @@ files:
   - "!**/*.map"
 
 asar: true
+# node-pty ships a working win32-x64 N-API prebuild. electron-builder's
+# source rebuild would require the winpty git submodule, which the npm
+# package does not include.
+npmRebuild: false
 asarUnpack:
   - node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/**/*
+  - node_modules/node-pty/**/*
 extraResources:
   - from: build/icon.png
     to: icon.png
