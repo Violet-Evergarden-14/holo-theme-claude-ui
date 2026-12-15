@@ -300,6 +300,12 @@ async function checkForUpdates() {
       notes: String(release.body || '').slice(0, 6000),
       url: release.html_url,
       downloadUrl: asset?.browser_download_url || release.html_url,
+      downloadName: asset?.name || '',
+      downloadSize: Number(asset?.size) || 0,
+      canDownload: Boolean(
+        asset &&
+          /^https:\/\/github\.com\//i.test(asset.browser_download_url || ''),
+      ),
       publishedAt: release.published_at || '',
     }
   } catch (error) {
@@ -308,6 +314,180 @@ async function checkForUpdates() {
       current,
       error: String((error && error.message) || error),
     }
+  }
+}
+
+let activeUpdateDownload = null
+
+function updatesDir() {
+  return path.join(app.getPath('userData'), 'updates')
+}
+
+async function downloadUpdate(payload = {}) {
+  if (activeUpdateDownload) {
+    return { ok: false, error: '已有更新正在下载' }
+  }
+  let url
+  try {
+    url = new URL(String(payload.url || ''))
+  } catch {
+    return { ok: false, error: '无效的更新地址' }
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    !url.pathname.startsWith(`/${UPDATE_REPO}/releases/download/`) ||
+    !/\.exe$/i.test(url.pathname)
+  ) {
+    return { ok: false, error: '更新地址不是本项目的安装包' }
+  }
+  const dir = updatesDir()
+  fs.mkdirSync(dir, { recursive: true })
+  const urlName = decodeURIComponent(path.basename(url.pathname))
+  const version = String(payload.version || '').replace(/[^0-9A-Za-z._-]/g, '')
+  const filename = /^[A-Za-z0-9._-]+\.exe$/i.test(urlName)
+    ? urlName
+    : `Holo-Claude-${version || 'update'}-Setup.exe`
+  const filePath = path.join(dir, filename)
+  const partPath = `${filePath}.part`
+  try {
+    fs.unlinkSync(partPath)
+  } catch {
+    /* ignore */
+  }
+  const controller = new AbortController()
+  const state = { controller, cancelled: false, filePath, partPath }
+  activeUpdateDownload = state
+  const report = (extra) => {
+    send('app:update-progress', {
+      stage: 'downloading',
+      name: filename,
+      received: 0,
+      total: 0,
+      percent: 0,
+      ...extra,
+    })
+  }
+  report({ received: 0, total: Number(payload.size) || 0, percent: 0 })
+  let stream = null
+  try {
+    const response = await net.fetch(url.href, {
+      headers: { 'User-Agent': 'holo-claude-desktop' },
+      redirect: 'follow',
+      signal: controller.signal,
+    })
+    if (!response.ok || !response.body) {
+      throw new Error(`下载失败：HTTP ${response.status}`)
+    }
+    const total =
+      Number(response.headers.get('content-length')) ||
+      Number(payload.size) ||
+      0
+    stream = fs.createWriteStream(partPath)
+    const reader = response.body.getReader()
+    let received = 0
+    let lastSent = 0
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || !value.length) continue
+      const chunk = Buffer.from(value)
+      received += chunk.length
+      await new Promise((resolve, reject) => {
+        stream.write(chunk, (error) => (error ? reject(error) : resolve()))
+      })
+      const now = Date.now()
+      if (now - lastSent > 180 || (total && received >= total)) {
+        lastSent = now
+        report({
+          received,
+          total,
+          percent: total ? Math.min(100, (received / total) * 100) : 0,
+        })
+      }
+    }
+    await new Promise((resolve, reject) => {
+      stream.once('error', reject)
+      stream.end(resolve)
+    })
+    stream = null
+    if (state.cancelled) throw new Error('已取消下载')
+    try {
+      fs.unlinkSync(filePath)
+    } catch {
+      /* no previous copy */
+    }
+    fs.renameSync(partPath, filePath)
+    send('app:update-progress', {
+      stage: 'done',
+      name: filename,
+      received,
+      total: total || received,
+      percent: 100,
+      filePath,
+    })
+    return { ok: true, filePath, size: received, name: filename }
+  } catch (error) {
+    try {
+      stream?.destroy()
+    } catch {
+      /* ignore */
+    }
+    for (const target of [partPath, state.cancelled ? filePath : '']) {
+      if (!target) continue
+      try {
+        fs.unlinkSync(target)
+      } catch {
+        /* ignore */
+      }
+    }
+    if (state.cancelled) {
+      send('app:update-progress', { stage: 'cancelled' })
+      return { ok: false, cancelled: true, error: '已取消下载' }
+    }
+    const message = String((error && error.message) || error)
+    send('app:update-progress', { stage: 'error', error: message })
+    return { ok: false, error: message }
+  } finally {
+    if (activeUpdateDownload === state) activeUpdateDownload = null
+  }
+}
+
+function cancelUpdateDownload() {
+  if (!activeUpdateDownload) return { ok: false }
+  activeUpdateDownload.cancelled = true
+  try {
+    activeUpdateDownload.controller.abort()
+  } catch {
+    /* ignore */
+  }
+  return { ok: true }
+}
+
+function installDownloadedUpdate(filePath) {
+  const dir = path.resolve(updatesDir())
+  const resolved = path.resolve(String(filePath || ''))
+  if (
+    !resolved.startsWith(`${dir}${path.sep}`) ||
+    !/\.exe$/i.test(resolved) ||
+    !fs.existsSync(resolved)
+  ) {
+    return { ok: false, error: '安装包不存在或路径无效' }
+  }
+  try {
+    const child = spawn(resolved, [], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    })
+    child.unref()
+    setTimeout(() => {
+      isQuitting = true
+      app.quit()
+    }, 600)
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: String((error && error.message) || error) }
   }
 }
 
@@ -1438,6 +1618,16 @@ function registerIpc() {
   })
 
   ipcMain.handle('app:check-updates', () => checkForUpdates())
+
+  ipcMain.handle('app:download-update', (_event, payload) =>
+    downloadUpdate(payload && typeof payload === 'object' ? payload : {}),
+  )
+
+  ipcMain.handle('app:cancel-update-download', () => cancelUpdateDownload())
+
+  ipcMain.handle('app:install-update', (_event, payload) =>
+    installDownloadedUpdate(payload && payload.filePath),
+  )
 
   ipcMain.handle('app:open-external', async (_event, url) => {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false

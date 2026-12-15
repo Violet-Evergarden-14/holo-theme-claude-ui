@@ -928,7 +928,15 @@ export default function App() {
 
   // One silent check per launch, after the boot reel has cleared.
   useEffect(() => {
-    if (isShot || !config || booting || updateCheckedRef.current) return
+    if (
+      isShot ||
+      !config ||
+      config.autoCheckUpdates === false ||
+      booting ||
+      updateCheckedRef.current
+    ) {
+      return
+    }
     const timer = window.setTimeout(async () => {
       updateCheckedRef.current = true
       try {

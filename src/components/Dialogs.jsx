@@ -1,8 +1,12 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
   AlertTriangle,
+  CheckCircle2,
   Download,
   FolderOpen,
+  Loader2,
   Moon,
   Monitor,
   ShieldQuestion,
@@ -141,14 +145,117 @@ export function ConfirmDialog({
   )
 }
 
+function formatBytes(value) {
+  const number = Number(value) || 0
+  if (number < 1024) return `${number} B`
+  if (number < 1024 * 1024) return `${(number / 1024).toFixed(1)} KB`
+  if (number < 1024 * 1024 * 1024) {
+    return `${(number / 1024 / 1024).toFixed(1)} MB`
+  }
+  return `${(number / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
 export function UpdateDialog({ info, onClose, onOpen }) {
+  const canDownload = Boolean(info.canDownload && info.downloadUrl)
+  const [phase, setPhase] = useState('idle')
+  const [progress, setProgress] = useState({
+    received: 0,
+    total: Number(info.downloadSize) || 0,
+  })
+  const [filePath, setFilePath] = useState('')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const off = window.holo.onUpdateProgress?.((event) => {
+      if (!event) return
+      if (event.stage === 'downloading') {
+        setPhase('downloading')
+        setProgress({
+          received: Number(event.received) || 0,
+          total: Number(event.total) || Number(info.downloadSize) || 0,
+        })
+      } else if (event.stage === 'done') {
+        setPhase('ready')
+        setFilePath(event.filePath || '')
+        setProgress({
+          received: Number(event.received) || 0,
+          total: Number(event.total) || 0,
+        })
+      } else if (event.stage === 'error') {
+        setPhase('error')
+        setError(event.error || '下载失败')
+      } else if (event.stage === 'cancelled') {
+        setPhase('idle')
+        setProgress({ received: 0, total: Number(info.downloadSize) || 0 })
+      }
+    })
+    return () => {
+      if (typeof off === 'function') off()
+    }
+  }, [info.downloadSize])
+
+  const cancelDownload = () => {
+    window.holo.cancelUpdateDownload?.().catch(() => {})
+  }
+
+  const close = () => {
+    if (phase === 'downloading') cancelDownload()
+    onClose()
+  }
+
   useEffect(() => {
     const onKey = (event) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key !== 'Escape') return
+      if (phase === 'downloading') cancelDownload()
+      onClose()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [phase, onClose])
+
+  const startDownload = async () => {
+    setError('')
+    setPhase('downloading')
+    setProgress({ received: 0, total: Number(info.downloadSize) || 0 })
+    try {
+      const result = await window.holo.downloadUpdate({
+        url: info.downloadUrl,
+        version: info.latest,
+        size: info.downloadSize,
+      })
+      if (result && result.ok) {
+        setFilePath(result.filePath || '')
+        setPhase('ready')
+      } else if (!result?.cancelled) {
+        setError((result && result.error) || '下载失败')
+        setPhase('error')
+      }
+    } catch (err) {
+      setError(String((err && err.message) || err))
+      setPhase('error')
+    }
+  }
+
+  const install = async () => {
+    if (!filePath) return
+    setPhase('installing')
+    setError('')
+    try {
+      const result = await window.holo.installUpdate({ filePath })
+      if (!result || !result.ok) {
+        setError((result && result.error) || '启动安装程序失败')
+        setPhase('error')
+      }
+    } catch (err) {
+      setError(String((err && err.message) || err))
+      setPhase('error')
+    }
+  }
+
+  const total = progress.total || Number(info.downloadSize) || 0
+  const percent = total
+    ? Math.min(100, Math.round((progress.received / total) * 100))
+    : null
 
   return (
     <div
@@ -156,29 +263,156 @@ export function UpdateDialog({ info, onClose, onOpen }) {
       role="dialog"
       aria-modal="true"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        if (event.target === event.currentTarget && phase !== 'installing') {
+          close()
+        }
       }}
     >
       <div className="dialog-card update-card">
-        <div className="update-mark">
-          <Download size={18} />
+        <div className="update-head">
+          <div className="update-mark">
+            {phase === 'ready' ? (
+              <CheckCircle2 size={18} />
+            ) : phase === 'downloading' || phase === 'installing' ? (
+              <Loader2 size={18} className="spin" />
+            ) : (
+              <Download size={18} />
+            )}
+          </div>
+          <div>
+            <div className="update-title">
+              {phase === 'downloading'
+                ? '正在下载更新'
+                : phase === 'ready'
+                  ? '更新已下载'
+                  : phase === 'installing'
+                    ? '正在启动安装'
+                    : '发现新版本'}
+            </div>
+            <div className="update-version">
+              v{info.current} <span>→</span> v{info.latest}
+            </div>
+          </div>
         </div>
-        <div className="update-title">发现新版本</div>
-        <div className="update-version">
-          v{info.current} <span>→</span> v{info.latest}
-        </div>
+
         {info.notes ? (
-          <pre className="update-notes">{info.notes}</pre>
+          <div className="update-notes">
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                a({ href, children, ...props }) {
+                  return (
+                    <a
+                      {...props}
+                      href={href}
+                      onClick={(event) => {
+                        event.preventDefault()
+                        if (href) window.holo.openExternal?.(href)
+                      }}
+                    >
+                      {children}
+                    </a>
+                  )
+                },
+              }}
+            >
+              {info.notes}
+            </ReactMarkdown>
+          </div>
         ) : (
-          <p className="dialog-copy">新版本已经发布，可以前往 GitHub 查看详情。</p>
+          <p className="dialog-copy">新版本已经发布，可以直接在应用内下载安装。</p>
         )}
+
+        {phase === 'downloading' ? (
+          <div className="update-progress">
+            <div className="update-progress-track">
+              <div
+                className={`update-progress-fill${percent == null ? ' is-indeterminate' : ''}`}
+                style={percent == null ? undefined : { width: `${percent}%` }}
+              />
+            </div>
+            <div className="update-progress-meta">
+              <span>
+                {percent == null ? '正在下载…' : `正在下载 ${percent}%`}
+              </span>
+              <span>
+                {formatBytes(progress.received)}
+                {total ? ` / ${formatBytes(total)}` : ''}
+              </span>
+            </div>
+          </div>
+        ) : null}
+
+        {phase === 'ready' ? (
+          <div className="update-ready">
+            <CheckCircle2 size={14} />
+            <span>
+              更新包已下载。点击「安装更新」会启动安装程序并退出当前应用。
+            </span>
+          </div>
+        ) : null}
+
+        {phase === 'installing' ? (
+          <div className="update-ready">
+            <Loader2 size={14} className="spin" />
+            <span>正在启动安装程序，应用即将退出…</span>
+          </div>
+        ) : null}
+
+        {error ? (
+          <div className="update-error">
+            <AlertTriangle size={14} />
+            <span>{error}</span>
+          </div>
+        ) : null}
+
         <div className="dialog-actions">
-          <button type="button" className="btn ghost" onClick={onClose}>
-            稍后
-          </button>
-          <button type="button" className="btn primary" onClick={onOpen}>
-            打开下载页
-          </button>
+          {phase === 'downloading' ? (
+            <button type="button" className="btn ghost" onClick={close}>
+              取消下载
+            </button>
+          ) : phase === 'installing' ? null : (
+            <button type="button" className="btn ghost" onClick={close}>
+              稍后
+            </button>
+          )}
+          {phase === 'downloading' ? null : phase === 'ready' ? (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={install}
+            >
+              <Download size={13} />
+              安装更新
+            </button>
+          ) : phase === 'installing' ? null : phase === 'error' ? (
+            canDownload ? (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={startDownload}
+              >
+                重新下载
+              </button>
+            ) : (
+              <button type="button" className="btn primary" onClick={onOpen}>
+                打开下载页
+              </button>
+            )
+          ) : canDownload ? (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={startDownload}
+            >
+              <Download size={13} />
+              下载并更新
+            </button>
+          ) : (
+            <button type="button" className="btn primary" onClick={onOpen}>
+              打开下载页
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -422,8 +656,14 @@ export function SettingsDialog({
               {updateChecking ? '检查中…' : '检查更新'}
             </button>
           </div>
+          <Toggle
+            checked={config.autoCheckUpdates !== false}
+            onChange={(value) => onChange({ autoCheckUpdates: value })}
+            label="启动时自动检查更新"
+            description="启动后静默检查 GitHub Release；发现新版本会弹出主题提示，可直接在应用内下载安装包。"
+          />
           <p className="settings-note">
-            启动时会自动检查一次 GitHub Release；发现新版本只提示，不强制更新。
+            检查更新不会强制安装；下载和安装都由你确认。
           </p>
         </section>
 

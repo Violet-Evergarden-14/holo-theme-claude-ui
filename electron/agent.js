@@ -34,8 +34,11 @@ const CLAUDE_BINARY = resolveClaudeBinary()
 
 /** How long to wait for the model itself before reporting a stalled turn.
  * Tool execution is excluded: the timer is only armed while waiting for a
- * model response, not while a shell command or editor is running. */
-const MODEL_TIMEOUT_MS = 60_000
+ * model response, not while a shell command or editor is running.
+ * WebSearch/WebFetch results can be very large, so the wait after a tool
+ * result is longer than the initial request. */
+const MODEL_TIMEOUT_MS = 180_000
+const MODEL_TOOL_TIMEOUT_MS = 300_000
 
 /** Compact the engine conversation well before the model's 1M hard limit. */
 const AUTO_COMPACT_WINDOW = 900_000
@@ -92,10 +95,11 @@ export class AgentRunner {
    * waiting on the model again. A silent invalid model or unreachable
    * endpoint would otherwise leave the renderer spinning forever.
    */
-  armWatchdog(q) {
+  armWatchdog(q, timeoutMs = MODEL_TIMEOUT_MS) {
     this.clearWatchdog()
     const seq = ++this.watchdogSeq
     const input = this.input
+    const seconds = Math.round(timeoutMs / 1000)
     this.watchdog = setTimeout(() => {
       if (this.current !== q || this.watchdogSeq !== seq) return
       this.watchdog = null
@@ -103,7 +107,7 @@ export class AgentRunner {
       this.emit({
         kind: 'error',
         message:
-          '模型超过 60 秒没有返回内容。请检查模型名称、API 地址、Key 和网络，' +
+          `模型超过 ${seconds} 秒没有返回内容。请检查模型名称、API 地址、Key 和网络，` +
           '然后在设置里重新选择模型。',
       })
       try {
@@ -120,7 +124,7 @@ export class AgentRunner {
       this.pendingTurns = 0
       this.denyPending('模型没有响应，本轮已结束')
       this.emit({ kind: 'status', running: false })
-    }, MODEL_TIMEOUT_MS)
+    }, timeoutMs)
   }
 
   async send({
@@ -373,7 +377,7 @@ export class AgentRunner {
         this.handleUser(message)
         // The engine is about to ask the model for the next step. If that
         // request never answers, surface it instead of spinning forever.
-        if (hasToolResult) this.armWatchdog(this.current)
+        if (hasToolResult) this.armWatchdog(this.current, MODEL_TOOL_TIMEOUT_MS)
         return
       }
 

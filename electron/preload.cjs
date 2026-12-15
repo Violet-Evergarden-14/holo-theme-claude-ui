@@ -19,6 +19,11 @@ contextBridge.exposeInMainWorld('holo', {
   openPath: (target) => ipcRenderer.invoke('app:open-path', target),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   checkUpdates: () => ipcRenderer.invoke('app:check-updates'),
+  downloadUpdate: (payload) => ipcRenderer.invoke('app:download-update', payload),
+  cancelUpdateDownload: () =>
+    ipcRenderer.invoke('app:cancel-update-download'),
+  installUpdate: (payload) => ipcRenderer.invoke('app:install-update', payload),
+  onUpdateProgress: (callback) => subscribe('app:update-progress', callback),
   openClaudeDir: () => ipcRenderer.invoke('app:open-claude-dir'),
   getFilePath: (file) => {
     try {

@@ -175,6 +175,7 @@ export function loadAppConfig(app) {
     },
     // 'ask' | 'tray' | 'window'
     trayBehavior: 'ask',
+    autoCheckUpdates: true,
   }
   try {
     const raw = JSON.parse(fs.readFileSync(configFile(app), 'utf8'))
