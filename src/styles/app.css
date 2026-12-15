@@ -4376,6 +4376,12 @@ html body:not([data-ds-dark-theme]) [class*="sidebarCol"] {
   filter: brightness(1.06);
 }
 
+.permission-queue-note {
+  margin-top: -6px;
+  color: var(--dsw-alias-link);
+  font-size: 10.5px;
+}
+
 .permission-preview {
   margin: 0 0 10px;
   padding: 10px 12px;

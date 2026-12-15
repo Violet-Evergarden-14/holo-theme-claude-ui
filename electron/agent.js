@@ -74,6 +74,10 @@ export class AgentRunner {
     this.watchdogSeq = 0
     this.timedOut = false
     this.sawContent = false
+    this.pendingTools = new Set()
+    this.settling = null
+    this.resolveSettle = null
+    this.settleTimer = null
   }
 
   reset() {
@@ -87,6 +91,50 @@ export class AgentRunner {
       clearTimeout(this.watchdog)
       this.watchdog = null
     }
+  }
+
+  clearSettleTimer() {
+    if (this.settleTimer) {
+      clearTimeout(this.settleTimer)
+      this.settleTimer = null
+    }
+  }
+
+  /**
+   * Keep the old query in a "settling" state after a timeout/stop so the next
+   * user message waits for the engine to actually finish instead of racing it.
+   */
+  beginSettle(q) {
+    if (this.settling) return
+    this.settling = new Promise((resolve) => {
+      this.resolveSettle = resolve
+    })
+    this.clearSettleTimer()
+    this.settleTimer = setTimeout(() => {
+      if (this.current !== q) return
+      this.current = null
+      this.input = null
+      this.running = false
+      this.pendingTurns = 0
+      this.pendingTools.clear()
+      if (this.timedOut) {
+        this.emit({
+          kind: 'notice',
+          text: '上一轮超时已中断，引擎已完成收尾，可以继续发送。',
+        })
+      }
+      this.emit({ kind: 'status', running: false })
+      this.denyPending('本轮已结束')
+      this.finishSettle()
+    }, 5000)
+  }
+
+  finishSettle() {
+    this.clearSettleTimer()
+    const resolve = this.resolveSettle
+    this.resolveSettle = null
+    this.settling = null
+    if (resolve) resolve()
   }
 
   /**
@@ -120,10 +168,10 @@ export class AgentRunner {
       } catch {
         /* ignore */
       }
-      this.running = false
       this.pendingTurns = 0
+      this.pendingTools.clear()
       this.denyPending('模型没有响应，本轮已结束')
-      this.emit({ kind: 'status', running: false })
+      this.beginSettle(q)
     }, timeoutMs)
   }
 
@@ -148,6 +196,10 @@ export class AgentRunner {
     if ((!prompt || !prompt.trim()) && !hasImages) {
       throw new Error('消息为空：请输入文字或添加图片')
     }
+    // Let a timed-out/stopped query finish exiting before starting the next
+    // one; starting immediately made the engine busy and caused "继续" to
+    // stall on the same session.
+    if (this.settling) await this.settling
     if (this.running) {
       if (steer) {
         this.steer(prompt, images)
@@ -162,6 +214,7 @@ export class AgentRunner {
     this.sawContent = false
     this.compactCommand = Boolean(command)
     this.sawCompactBoundary = false
+    this.pendingTools.clear()
     this.clearWatchdog()
     this.pendingTurns = 1
     this.runId += 1
@@ -255,12 +308,21 @@ export class AgentRunner {
     } finally {
       if (this.current !== q) return
       this.clearWatchdog()
+      this.clearSettleTimer()
       this.current = null
       this.input = null
       this.running = false
       this.pendingTurns = 0
+      this.pendingTools.clear()
+      if (this.timedOut) {
+        this.emit({
+          kind: 'notice',
+          text: '上一轮超时已中断，引擎已完成收尾，可以继续发送。',
+        })
+      }
       this.emit({ kind: 'status', running: false })
       this.denyPending('本轮已结束')
+      this.finishSettle()
     }
   }
 
@@ -355,6 +417,10 @@ export class AgentRunner {
         } else if (message.event?.type === 'content_block_start') {
           this.sawContent = true
           this.clearWatchdog()
+          const block = message.event.content_block || {}
+          if (block.type === 'tool_use' && block.id) {
+            this.pendingTools.add(block.id)
+          }
         }
         this.handleStream(message.event)
         return
@@ -363,6 +429,11 @@ export class AgentRunner {
         const content = message.message && message.message.content
         if (Array.isArray(content) && content.length > 0) {
           this.sawContent = true
+          for (const block of content) {
+            if (block && block.type === 'tool_use' && block.id) {
+              this.pendingTools.add(block.id)
+            }
+          }
         }
         this.clearWatchdog()
         this.handleAssistant(message)
@@ -371,18 +442,29 @@ export class AgentRunner {
 
       case 'user': {
         const content = message.message && message.message.content
-        const hasToolResult =
-          Array.isArray(content) &&
-          content.some((block) => block.type === 'tool_result')
+        const toolResults = Array.isArray(content)
+          ? content.filter((block) => block.type === 'tool_result')
+          : []
+        for (const block of toolResults) {
+          if (block.tool_use_id) this.pendingTools.delete(block.tool_use_id)
+        }
         this.handleUser(message)
-        // The engine is about to ask the model for the next step. If that
-        // request never answers, surface it instead of spinning forever.
-        if (hasToolResult) this.armWatchdog(this.current, MODEL_TOOL_TIMEOUT_MS)
+        // Wait for every parallel tool call to return before arming the
+        // model-response watchdog; a partial result used to start the timer
+        // while other tools were still running.
+        if (toolResults.length) {
+          if (this.pendingTools.size === 0) {
+            this.armWatchdog(this.current, MODEL_TOOL_TIMEOUT_MS)
+          } else {
+            this.clearWatchdog()
+          }
+        }
         return
       }
 
       case 'result': {
         this.clearWatchdog()
+        this.pendingTools.clear()
         if (message.session_id) this.sessionId = message.session_id
         this.pendingTurns = Math.max(0, this.pendingTurns - 1)
         const stillRunning = this.pendingTurns > 0 && !this.interrupted
@@ -587,11 +669,18 @@ export class AgentRunner {
     if (!Array.isArray(content)) return
     for (const block of content) {
       if (block.type !== 'tool_result') continue
+      const images = Array.isArray(block.content)
+        ? block.content.filter((item) => item && item.type === 'image')
+        : []
+      const missingImage = images.some(
+        (item) => !item.source || !item.source.data,
+      )
       this.emit({
         kind: 'tool_result',
         toolUseId: block.tool_use_id,
         content: toolResultText(block.content),
-        isError: Boolean(block.is_error),
+        images: images.length,
+        isError: Boolean(block.is_error) || missingImage,
       })
     }
   }
@@ -649,13 +738,15 @@ export class AgentRunner {
   }
 
   interrupt() {
+    const q = this.current
     this.interrupted = true
     this.pendingTurns = 0
     this.running = false
+    this.pendingTools.clear()
     this.clearWatchdog()
     try {
-      if (this.current && typeof this.current.interrupt === 'function') {
-        this.current.interrupt()
+      if (q && typeof q.interrupt === 'function') {
+        q.interrupt()
       }
     } catch {
       /* the loop's finally block does the bookkeeping */
@@ -666,6 +757,7 @@ export class AgentRunner {
       /* ignore */
     }
     this.denyPending('用户中断了本轮')
+    if (q) this.beginSettle(q)
     this.emit({ kind: 'status', running: false })
   }
 
@@ -775,14 +867,30 @@ function createInputStream() {
   }
 }
 
+function formatImageBytes(value) {
+  const bytes = Number(value) || 0
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
 function toolResultText(content) {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
+  if (!content.length) return '[空结果]'
   return content
     .map((block) => {
       if (!block || typeof block !== 'object') return ''
       if (block.type === 'text') return block.text || ''
-      if (block.type === 'image') return '[图片输出]'
+      if (block.type === 'image') {
+        const data = block.source?.data
+        if (typeof data !== 'string' || !data.length) {
+          return '[图片输出失败：没有图片数据]'
+        }
+        const bytes = Math.floor((data.length * 3) / 4)
+        const kind = block.source?.media_type || 'image'
+        return `[图片已读取 · ${kind} · ${formatImageBytes(bytes)}]`
+      }
       return `[${block.type || '内容'}]`
     })
     .filter(Boolean)

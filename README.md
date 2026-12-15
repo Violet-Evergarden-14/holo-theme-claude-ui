@@ -11,7 +11,7 @@
 
 <p align="center">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-c8a04a">
-  <img alt="version" src="https://img.shields.io/badge/version-0.3.20-c8a04a">
+  <img alt="version" src="https://img.shields.io/badge/version-0.3.21-c8a04a">
   <img alt="platform" src="https://img.shields.io/badge/Windows-x64-c8a04a">
   <img alt="electron" src="https://img.shields.io/badge/Electron-45-c8a04a">
   <img alt="engine" src="https://img.shields.io/badge/engine-Claude%20Code%20Agent%20SDK-c8a04a">
@@ -138,7 +138,7 @@ Holo Claude 桌面壳
 下载 [Releases](https://github.com/Violet-Evergarden-14/holo-theme-claude-ui/releases) 里的最新安装包：
 
 ```text
-Holo-Claude-0.3.20-Setup.exe
+Holo-Claude-0.3.21-Setup.exe
 ```
 
 也提供免安装目录（解压后运行 `Holo Claude.exe`）。目前只构建 **Windows x64**。

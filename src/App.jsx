@@ -383,18 +383,21 @@ export default function App() {
   const [workflowAgents, setWorkflowAgents] = useState([])
   const [workflowTasks, setWorkflowTasks] = useState({})
   const [workflowSignal, setWorkflowSignal] = useState(0)
-  const [permission, setPermission] = useState(() =>
+  const [permissionQueue, setPermissionQueue] = useState(() =>
     isShot && shotParams.get('permission') === '1'
-      ? {
-          id: 'demo-permission',
-          toolName: 'Bash',
-          input: {
-            command: 'npm test -- --watch=false',
-            description: '运行单元测试',
+      ? [
+          {
+            id: 'demo-permission',
+            toolName: 'Bash',
+            input: {
+              command: 'npm test -- --watch=false',
+              description: '运行单元测试',
+            },
           },
-        }
-      : null,
+        ]
+      : [],
   )
+  const permission = permissionQueue[0] || null
   const [settingsOpen, setSettingsOpen] = useState(
     () => isShot && shotParams.get('settings') === '1',
   )
@@ -614,6 +617,12 @@ export default function App() {
         if (event.error) showToast(event.error)
         return
       }
+      if (
+        event.kind === 'error' ||
+        (event.kind === 'status' && event.running === false)
+      ) {
+        setPermissionQueue((prev) => (prev.length ? [] : prev))
+      }
       if (event.kind === 'compact') {
         setCompacting(false)
         setSession((prev) => applyEvent(prev, event, auxRef.current))
@@ -628,7 +637,11 @@ export default function App() {
         return
       }
       if (event.kind === 'permission') {
-        setPermission(event)
+        setPermissionQueue((prev) =>
+          prev.some((item) => item.id === event.id)
+            ? prev
+            : [...prev, event],
+        )
         return
       }
       setSession((prev) => applyEvent(prev, event, auxRef.current))
@@ -964,7 +977,7 @@ export default function App() {
       setWorkflowAgents([])
       setWorkflowTasks({})
       setDraft('')
-      setPermission(null)
+      setPermissionQueue([])
       beginRunWindow()
       auxRef.current.indexMap.clear()
       auxRef.current.messageHadStream = false
@@ -1038,7 +1051,7 @@ export default function App() {
     }
     window.holo.newAgentSession().catch(() => {})
     beginRunWindow()
-    setPermission(null)
+    setPermissionQueue([])
     setToolFile(null)
     setToolTab('welcome')
     setSession((prev) => ({
@@ -1086,7 +1099,7 @@ export default function App() {
     setWorkflowTasks({})
     setDraft('')
     setAttachments([])
-    setPermission(null)
+    setPermissionQueue([])
     beginRunWindow()
     auxRef.current.indexMap.clear()
     auxRef.current.messageHadStream = false
@@ -1182,6 +1195,10 @@ export default function App() {
           images: imagePayloads,
         })
         .then((result) => {
+          if (result && result.ok === false) {
+            showToast(result.error || '发送失败')
+            return
+          }
           if (
             result &&
             typeof result.runId === 'number' &&
@@ -1211,7 +1228,7 @@ export default function App() {
     setWorkflowTasks({})
     setDraft('')
     setAttachments([])
-    setPermission(null)
+    setPermissionQueue([])
 
     const assistantMessage = {
       id: uid(),
@@ -1239,6 +1256,10 @@ export default function App() {
         images: imagePayloads,
       })
       .then((result) => {
+        if (result && result.ok === false) {
+          showToast(result.error || '发送失败')
+          return
+        }
         if (result && typeof result.runId === 'number') {
           runRef.current = result.runId
         }
@@ -1306,6 +1327,7 @@ export default function App() {
   const stop = () => {
     window.holo.interrupt().catch(() => {})
     setCompacting(false)
+    setPermissionQueue([])
     // The engine may already be idle while an interrupted stream is still
     // marked streaming; clear it locally so the stop affordance always works.
     setSession((prev) => ({
@@ -1320,11 +1342,12 @@ export default function App() {
   }
 
   const respondPermission = (decision) => {
-    if (!permission) return
+    const target = permission
+    if (!target) return
     window.holo
-      .respondPermission(permission.id, decision)
+      .respondPermission(target.id, decision)
       .catch(() => {})
-    setPermission(null)
+    setPermissionQueue((prev) => prev.filter((item) => item.id !== target.id))
   }
 
   const provider = config?.provider || {
@@ -1485,6 +1508,7 @@ export default function App() {
       {permission ? (
         <PermissionDialog
           request={permission}
+          pendingCount={permissionQueue.length}
           onRespond={respondPermission}
         />
       ) : null}

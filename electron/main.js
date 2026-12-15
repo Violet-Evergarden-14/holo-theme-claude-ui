@@ -1867,7 +1867,7 @@ function registerIpc() {
     return { ok: true }
   })
 
-  ipcMain.handle('agent:send', (_event, payload) => {
+  ipcMain.handle('agent:send', async (_event, payload) => {
     if (!payload || typeof payload !== 'object') {
       return { ok: false, error: '无效的请求' }
     }
@@ -1916,8 +1916,8 @@ function registerIpc() {
             data: image.data,
           }))
       : []
-    runner
-      .send({
+    try {
+      await runner.send({
         prompt: String(payload.prompt || ''),
         images,
         cwd: payload.cwd,
@@ -1930,13 +1930,12 @@ function registerIpc() {
         settingSources: provider.settingSources,
         steer: Boolean(payload.steer),
       })
-      .catch((error) => {
-        send('agent:event', {
-          kind: 'error',
-          message: String((error && error.message) || error),
-        })
-        send('agent:event', { kind: 'status', running: false })
-      })
+    } catch (error) {
+      const message = String((error && error.message) || error)
+      send('agent:event', { kind: 'error', message })
+      send('agent:event', { kind: 'status', running: false })
+      return { ok: false, error: message }
+    }
     return { ok: true, runId: runner.runId }
   })
 

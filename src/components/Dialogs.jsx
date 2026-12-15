@@ -17,7 +17,7 @@ import { version } from '../../package.json'
 import { prettyJson, toolMeta } from '../lib/tools.js'
 import ProviderSettingsPanel from './ProviderSettings.jsx'
 
-export function PermissionDialog({ request, onRespond }) {
+export function PermissionDialog({ request, pendingCount = 1, onRespond }) {
   const meta = toolMeta(request.toolName)
   const input = request.input || {}
   const preview = useMemo(() => {
@@ -53,6 +53,11 @@ export function PermissionDialog({ request, onRespond }) {
         <p className="dialog-copy">
           Claude Code 想调用 <b>{request.toolName}</b>。确认这一步是否放行。
         </p>
+        {pendingCount > 1 ? (
+          <p className="dialog-copy permission-queue-note">
+            还有 {pendingCount - 1} 个工具请求在排队，确认这一个后会继续弹出。
+          </p>
+        ) : null}
 
         {preview ? (
           <pre className="permission-preview">{preview}</pre>
